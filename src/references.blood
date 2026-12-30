@@ -41,21 +41,43 @@ priv fn wrapped_slot(s: str, start: u64, pending: Option<Slot>) -> Option<Slot> 
     .Some(Slot { at, part: slot.part, plural })
 }
 
-// A singular comma list can be established by a final "or N" directly
-// after a physical wrap. Consult just that line and validate N as usual.
+priv fn ends_with_join(s: str) -> bool {
+    let end = trimmed_end(s)
+    if end == 0 { return false }
+    if s.byte(end - 1) == '&' { return true }
+    let at = end
+    while at > 0 && (std.text.is_ascii_alpha(s.byte(at - 1)) || s.byte(at - 1) == '/') {
+        if end - at >= 6 { return false }
+        at -= 1
+    }
+    at < end && us_conjunction(s, at) == .Some(end)
+}
+
+// A singular comma list may wrap on either side of the final conjunction.
+// Validate the next line before committing earlier unlabelled numbers.
 priv fn joins_next(doc: heme.Document, line: u64, s: str) -> bool {
     let end = trimmed_end(s)
-    if end == 0 || (s.byte(end - 1) != ',' && s.byte(end - 1) != ';') { return false }
+    if end == 0 { return false }
+    let comma = s.byte(end - 1) == ',' || s.byte(end - 1) == ';'
+    if !comma && !ends_with_join(s) { return false }
     let .Some(next) = doc.line(line + 1) else { return false }
     let start = spaces(next, 0)
-    if us_conjunction(next, start).is_none() { return false }
-    let pending = Slot { at: end, part: .Alternative, plural: true }
+    if comma && us_conjunction(next, start).is_none() { return false }
+    let pending = Slot { at: end, part: .Alternative, plural: comma }
     wrapped_slot(next[..comment_start(next)], start, .Some(pending)).is_some()
 }
 
 priv fn continued_list(s: str, slot: Slot, joined: bool) -> Slot {
-    if joined && slot.part == .First && !slot.plural && comma_alternatives(s, slot.at, true) {
-        return Slot { at: slot.at, part: .First, plural: true }
+    if !joined || slot.plural { return slot }
+    if slot.part == .First && comma_alternatives(s, slot.at, true) {
+        return Slot { at: slot.at, part: slot.part, plural: true }
+    }
+    // "or 2,\n or 3" needs a pending item after that final comma.
+    if slot.part != .First && number(s, slot.at) is .Some(n) {
+        let at = spaces(s, n.end)
+        if (s.matches_at(at, ",") || s.matches_at(at, ";")) && spaces(s, at + 1) == s.len() {
+            return Slot { at: slot.at, part: slot.part, plural: true }
+        }
     }
     slot
 }

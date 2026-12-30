@@ -20,22 +20,24 @@ priv fn insertion_slot(prefix: str, body: u64) -> Option<Slot> {
     if !prefix.is_empty() && std.text.is_ascii_alpha(prefix.byte(prefix.len() - 1)) {
         return .None
     }
-    trailing_slot(prefix, first_slot(prefix, body), false)
+    trailing_slot(prefix, first_slot(prefix, body), ends_with_join(prefix))
 }
 
 // A wrapped list may have an item on each line. Rewind only through
-// adjacent lines starting with digits, then replay from the introducer.
+// adjacent lines starting with digits or a conjunction, then replay.
 priv fn wrapped_insertion(doc: heme.Document, claim: Claim, line: u64, prefix: str) -> Option<Slot> {
     let heading = claim.heading.range.end
     if line <= heading.line || line > claim.block.end.line + 1 { return .None }
     let start = spaces(prefix, 0)
-    let joined = us_conjunction(prefix, start) is .Some(end) && spaces(prefix, end) == prefix.len()
-    if start < prefix.len() && !joined && digit(prefix, start).is_none() { return .None }
+    let conjunction = us_conjunction(prefix, start)
+    let joined = conjunction is .Some(end) && spaces(prefix, end) == prefix.len()
+    if start < prefix.len() && conjunction.is_none() && digit(prefix, start).is_none() { return .None }
     if !prefix.is_empty() && std.text.is_ascii_alpha(prefix.byte(prefix.len() - 1)) { return .None }
     let from = line - 1
     while from > heading.line {
         let previous = doc.line(from)?
-        if digit(previous, spaces(previous, 0)).is_none() { break }
+        let at = spaces(previous, 0)
+        if digit(previous, at).is_none() && us_conjunction(previous, at).is_none() { break }
         from -= 1
     }
     let pending: Option<Slot> = .None
@@ -46,13 +48,15 @@ priv fn wrapped_insertion(doc: heme.Document, claim: Claim, line: u64, prefix: s
             else { local_body(doc, i, text, spaces(text, 0)) }
         let wrapped = wrapped_slot(text, at, pending)
         let initial = if wrapped.is_some() { wrapped } else { first_slot(text, at) }
-        pending = trailing_slot(text, initial, joined && i + 1 == line)
+        let continuation = if i + 1 == line { conjunction.is_some() || ends_with_join(text) }
+            else { joins_next(doc, i, text) }
+        pending = trailing_slot(text, initial, continuation)
     }
     if start == prefix.len() { return pending }
     if joined && pending is .Some(slot) && slot.part == .Alternative && slot.plural {
         return .Some(Slot { at: prefix.len(), part: .Alternative, plural: false })
     }
-    trailing_slot(prefix, wrapped_slot(prefix, start, pending), false)
+    trailing_slot(prefix, wrapped_slot(prefix, start, pending), ends_with_join(prefix))
 }
 
 // The existing index has context on both sides of the caret. In particular

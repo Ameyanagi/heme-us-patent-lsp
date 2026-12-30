@@ -103,6 +103,48 @@ test "closing quotation marks retain the final alternative" {
     assert inches.links.len() == 1 && diagnostics(inches).is_empty()
 }
 
+test "inch marks and possessives cannot open a quotation around a later quantity" {
+    for phrase in [r#"A 6" plate of claim 1 and 8" strips."#, "A user's plate of claim 1 and 8' poles.",
+        r#"A ６" plate of claim 1 and 8" strips."#, "A user’s plate of claim 1 and 8' poles."] {
+        let draft = us("1. A plate.\n2. $phrase")
+        assert draft.links.len() == 1 && diagnostics(draft).is_empty()
+    }
+    for phrase in [r#"See ("claim 1 or 9")."#, "See ['claims 1 or 9'].", r#"Compare—"claim 1 or 9"."#] {
+        let draft = us("1. A plate.\n2. $phrase")
+        assert draft.links.len() == 2 && diagnostics(draft).len() == 1
+    }
+}
+
+test "quantities qualified by of, for or in are distinct from additional references" {
+    for tail in ["1, and 4 of the sensors.", "1 and 4 for each side.", "1 and 12 in total.",
+        "1 or 4 of said screws.", "1 and 4 FOR EVERY row.", "1, 4 IN ALL.", "1 and\n  4 of the sensors.",
+        "1 and 4–6 of the sensors.", "1 and 4 to 7 for each side."] {
+        let draft = us("1. A sensor.\n2. A panel of claims $tail")
+        assert draft.links.len() == 1 && diagnostics(draft).is_empty()
+    }
+    for tail in ["1 and claim 9 of the device.", "1 and 9 in combination.", "1 and 9 for use as a lamp."] {
+        let draft = us("1. A sensor.\n2. A panel of claims $tail")
+        assert draft.links.len() == 2 && diagnostics(draft).len() == 1
+    }
+    let range = us("1. A sensor.\n2. A panel of claims 1–9 of the present invention.")
+    assert range.links.len() == 1 && range.links[0].last.id == 9
+}
+
+test "a comma list can include an interval or ampersand but requires a real final member" {
+    let lead = "1. A sensor.\n2. A bracket.\n3. A lens.\n4. A panel of "
+    for phrase in ["claim 1, 2–3, or 9.", "claim 1, 2 through 3, or 9.", "claim 1, 2 & 9.",
+        "claims 1, 2 & 9.", "claims 1, 2&9.", "claim 1, 2, and\n   9.", "claim 1, 2, or\n   claim 9."] {
+        let draft = us("$lead$phrase")
+        assert draft.links.len() == 3 && draft.links[1].first.id == 2 && draft.links[2].first.id == 9
+        assert diagnostics(draft).len() == 1
+    }
+    for phrase in ["1, 12, and\n   5 bolts.", "1, 12, or claimants.", "1, 12, or\n   5 mm long.",
+        "1, 12, and\n   // 5.", "1, 12, and\n5. A stand.", "1 & 12 screws."] {
+        let draft = us("${lead}claim $phrase")
+        assert draft.links.len() == 1 && diagnostics(draft).is_empty()
+    }
+}
+
 test "changing only a range suffix separates real links from adjacent measurements" (seed: u64, mut t: std.Tape) {
     let lead = "1. A pin.\n2. The pin of claims 1"
     let joins = [" and ", " or ", ", ", "; ", ", or "]

@@ -224,3 +224,21 @@ test "a wrapped singular list supports completion both before its final digits a
     let options = suggestions(entered, draft, interior.start)
     assert options is .Some(list) && list.items[0].text_edit is .Some(edit) && edit.range == interior
 }
+
+test "completion and indexing agree after a conjunction-led continuation" {
+    let first = "1. A base.\n2. A cap.\n3. A stand.\n4. A kit of "
+    for phrase in ["claims 1,\n   or 2, or ", "claims 1,\n   or 2,\n   or ", "claim 1, 2, or ",
+        "claim 1, 2, or\n   ", "claim 1, 2–3, or ", "claim 1, 2 & ", "claims 1,\n  or 2,\n  or 3,\n   or "] {
+        let text = "$first$phrase"
+        let doc = snapshot(text.clone(), .Utf16, 1)
+        let point = doc.position_at(text.len()).get()?
+        let draft = parse(doc)
+        let items = suggestions(doc, draft, point)
+        assert items is .Some(list) && list.items.len() == 3 && list.items[2].text_edit is .Some(edit) &&
+            edit.new_text == "3" && edit.range.start == point && edit.range.end == point
+        let next = snapshot("${text}9.", .Utf16, 2)
+        assert reuse(mut draft, doc, next) && equivalent(draft, parse(next))
+        assert draft.links.len() >= 3 && draft.links[draft.links.len() - 1].first.id == 9
+        assert target(draft, point) is .Some(number) && number.id == 9
+    }
+}
