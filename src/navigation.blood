@@ -99,6 +99,10 @@ priv fn suggestions(doc: heme.Document, draft: Draft, point: heme.Position) -> O
     let narrow = ""
     for c in prefix.chars() { narrow.push_scalar(if c >= 0xff10 { c - 0xfee0 } else { c }) }
     let cut = if wide { narrow.len() * 3 } else { narrow.len() }
+    // An insertion in "claim |wherein" or "claim |// note" must not
+    // turn the next word into part of the number or consume a comment.
+    let separate = start == end && end < line.len() &&
+        (std.text.is_alphanumeric(std.text.decode_char(line, end).c) || line.byte(end) == '_' || line.matches_at(end, "//"))
     let items: Vec<heme.CompletionItem> = []
     for i in 0..(current - 1) {
         let claim = draft.claims[i]
@@ -109,12 +113,14 @@ priv fn suggestions(doc: heme.Document, draft: Draft, point: heme.Position) -> O
         // prefix. Continue in the width of the most recently typed digit.
         let numeral = digits(id, wide)
         let replacement = "$prefix${numeral[cut..]}"
+        let filter = replacement.clone()
+        if separate { replacement.push(" ") }
         items.push(heme.CompletionItem {
             label: label(id)
             kind: .Reference
             detail: .Some(claim.preview.clone())
             sort_text: .Some("${1000000 + id}")
-            filter_text: .Some(replacement.clone())
+            filter_text: .Some(filter)
             text_edit: .Some(heme.TextEdit { range, new_text: replacement })
         })
     }

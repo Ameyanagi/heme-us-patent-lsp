@@ -170,12 +170,30 @@ async function exercise(doc) {
   await edit(outline[4].selectionRange, sample.last)
   await waitFor(() => diagnostics(doc).length === 0, 'Expected a repaired draft to be quiet')
   await exerciseWrappedLinks(doc, edit)
+  await exerciseCompletionBeforeProse(doc, edit)
   await exerciseRangeRepair(doc, edit)
   await exerciseDigitWidths(doc, edit)
   await exerciseNumberedSteps(doc, edit)
   await vscode.commands.executeCommand('workbench.action.files.revert')
   await waitFor(() => diagnostics(doc).length === 1 && doc.getText(diagnostics(doc)[0].range) === sample.missing,
     'Reverting the draft should restore its original warning')
+}
+
+async function exerciseCompletionBeforeProse(doc, edit) {
+  const lead = '1. A lamp.\n2. The lamp of claim '
+  const tail = 'wherein a plate is flat.'
+  await edit(new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), lead + tail)
+  const point = doc.positionAt(lead.length)
+  const list = await run('CompletionItem', doc.uri, point)
+  const item = list.items.find(candidate => candidate.label === sample.name)
+  assert.equal(item?.insertText, '1 ')
+  const range = item.range?.replacing ?? item.range
+  assert.ok(range.isEmpty && range.start.isEqual(point))
+  await edit(range, item.insertText)
+  assert.equal(doc.getText(), lead + '1 ' + tail)
+  const definitions = await run('Definition', doc.uri, point)
+  assert.equal(definitions.length, 1)
+  assert.equal(definitions[0].range.start.line, 0)
 }
 
 async function exerciseNumberedSteps(doc, edit) {

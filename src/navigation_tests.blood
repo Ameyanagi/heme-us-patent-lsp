@@ -79,6 +79,38 @@ test "mixed-width prefixes match numeric identity and retain typed digits" {
     assert result is .Some(list) && list.items[0].text_edit is .Some(edit) && edit.new_text == "1２３"
 }
 
+test "applying a completion before prose preserves token boundaries, comments and navigation" {
+    for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+        let client = heme.TestClient.with_options(move server(), move heme.TestOptions { encoding })?
+        let uri = "untitled:insert"
+        for suffix in ["wherein a plate is flat.", "or 2.", "ΔT is measured.", "測定.", "_tag.", "// claim 9."] {
+            let lead = "3. The 💡 lamp of claim "
+            let prefix = "1. A lamp.\r\n2. A lens.\r\n$lead"
+            let point = heme.Position { line: 2, character: encoding.units(lead) }
+            client.open(uri, US_LANGUAGE, "${prefix}$suffix")?
+            let answer = client.completion(uri, point)?
+            let options = answer.get()?.items
+            assert options.len() == 2 && options[0].filter_text == .Some("1")
+            let .Some(edit) = options[0].text_edit else { assert false; continue }
+            assert edit.range.start == point && edit.range.end == point && edit.new_text == "1 "
+            client.change(uri, move [heme.TextEdit { range: edit.range, new_text: edit.new_text.clone() }])?
+            assert client.workspace().documents.get(uri).get()?.text() == "${prefix}1 $suffix"
+            assert client.diagnostics(uri).get()?.diagnostics.is_empty()
+            let locations = client.definition(uri, point)?.get()?
+            assert locations.len() == 1 && locations[0].range.start.line == 0
+            client.close(uri)?
+        }
+        client.shutdown()?
+    }
+    let lead = "2. The lamp of claim "
+    for suffix in ["", ".", ", wherein a plate is flat.", " wherein a plate is flat.", "”"] {
+        let doc = snapshot("1. A lamp.\n${lead}$suffix", .Utf16, 1)
+        let pos = heme.Position { line: 1, character: lead.len() }
+        let options = suggestions(doc, parse(doc), pos)
+        assert options is .Some(list) && list.items[0].text_edit is .Some(edit) && edit.new_text == "1"
+    }
+}
+
 test "completion keeps every typed digit and replaces its exact encoded span" (seed: u64, mut t: std.Tape) {
     let encoding: heme.Encoding = match t.pick(3) { 0 => .Utf8, 1 => .Utf16, _ => .Utf32 }
     let prefix = ""
