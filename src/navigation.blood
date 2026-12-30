@@ -6,7 +6,7 @@ priv fn section_symbol(part: SpecSection) -> heme.DocumentSymbol from {} {
     }
 }
 
-priv fn outline(mut session: Session, ctx: heme.Context) -> heme.Answer<Vec<heme.DocumentSymbol>> {
+priv fn outline(mut session: Session, ctx: heme.Context, mut _client: heme.Client) -> heme.Answer<Vec<heme.DocumentSymbol>> {
     let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
     let symbols: Vec<heme.DocumentSymbol> = []
     let index: u64 = 0
@@ -144,7 +144,8 @@ priv fn suggestions(doc: heme.Document, draft: Draft, point: heme.Position) -> O
     .Some(heme.CompletionList { items })
 }
 
-priv fn complete(mut session: Session, ctx: heme.Context, point: heme.Position, trigger: heme.CompletionTrigger)
+priv fn complete(mut session: Session, ctx: heme.Context, point: heme.Position, trigger: heme.CompletionTrigger,
+    mut _client: heme.Client)
     -> heme.Answer<heme.CompletionList> {
     let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
     if suggestions(ctx.document, draft, point) is .Some(list) { return .Value(move list) }

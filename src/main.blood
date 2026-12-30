@@ -15,18 +15,25 @@ priv fn findings(mut draft: Draft, doc: heme.Document) -> Vec<heme.Diagnostic> f
     move report.warnings
 }
 
+// Reuse the stored draft after a small edit, or report that it needs a full parse.
+// Kept apart because Blood 0.0.26 refuses reads of ctx after this closure.
+priv fn update_draft(mut session: Session, index: u64, previous: heme.Document, doc: heme.Document,
+    mut client: heme.Client) -> bool {
+    let reused = false
+    session.drafts.with_value_mut(index, |mut draft| {
+        reused = reuse(mut draft, previous, doc)
+        if reused { client.publish_diagnostics(doc, findings(mut draft, doc)) }
+    })
+    reused
+}
+
 priv fn analyze(mut session: Session, ctx: heme.Context, mut client: heme.Client) {
     let doc = ctx.document
     // Heme filters language IDs before storage. Only a conflicting suffix
     // can disqualify a document here. Its URI is fixed for its lifetime.
     if conflicting_suffix(doc.uri()) { return }
     if ctx.previous is .Some(previous) && session.drafts.index_of_str_opt(doc.uri()) is .Some(index) {
-        let reused = false
-        session.drafts.with_value_mut(index, |mut draft| {
-            reused = reuse(mut draft, previous, doc)
-            if reused { client.publish_diagnostics(doc, findings(mut draft, doc)) }
-        })
-        if reused { return }
+        if update_draft(mut session, index, previous, doc, mut client) { return }
     }
     let draft = parse(doc)
     client.publish_diagnostics(doc, findings(mut draft, doc))
@@ -74,7 +81,7 @@ priv fn describe(draft: Draft, id: u64) -> str {
     text
 }
 
-priv fn hover(mut session: Session, ctx: heme.Context, pos: heme.Position) -> heme.Answer<heme.Hover> {
+priv fn hover(mut session: Session, ctx: heme.Context, pos: heme.Position, mut _client: heme.Client) -> heme.Answer<heme.Hover> {
     let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
     if choice_hover(draft.spec.alternatives, pos) is .Some(answer) { return .Value(move answer) }
     if measure_hover(draft.spec.entries, pos) is .Some(answer) { return .Value(move answer) }
@@ -108,15 +115,18 @@ priv fn locations(draft: Draft, doc: heme.Document, id: u64, headings: bool, lin
     result
 }
 
-priv fn definition(mut session: Session, ctx: heme.Context, pos: heme.Position) -> heme.Answer<Vec<heme.Location>> {
+priv fn definition(mut session: Session, ctx: heme.Context, pos: heme.Position, mut _client: heme.Client) -> heme.Answer<heme.GotoResult> {
     let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
-    if choice_locations(draft.spec.alternatives, ctx.document, pos, true, false) is .Some(links) { return .Value(move links) }
-    if measure_locations(draft.spec.entries, ctx.document, pos, true, false) is .Some(links) { return .Value(move links) }
+    if choice_locations(draft.spec.alternatives, ctx.document, pos, true, false) is .Some(links) { return .Value(.Locations(move links)) }
+    if measure_locations(draft.spec.entries, ctx.document, pos, true, false) is .Some(links) { return .Value(.Locations(move links)) }
     let .Some(mark) = target(draft, pos) else { return .Empty }
-    .Value(locations(draft, ctx.document, mark.id, true, false))
+    .Value(.Locations(locations(draft, ctx.document, mark.id, true, false)))
 }
 
-priv fn references(mut session: Session, ctx: heme.Context, pos: heme.Position, include: bool) -> heme.Answer<Vec<heme.Location>> {
+priv fn references(mut session: Session, ctx: heme.Context, params: heme.ReferenceParams, mut _client: heme.Client)
+    -> heme.Answer<Vec<heme.Location>> {
+    let pos = params.position
+    let include = params.include_declaration
     let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
     if choice_locations(draft.spec.alternatives, ctx.document, pos, false, include) is .Some(links) { return .Value(move links) }
     if measure_locations(draft.spec.entries, ctx.document, pos, false, include) is .Some(links) { return .Value(move links) }

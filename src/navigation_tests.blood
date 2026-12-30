@@ -96,7 +96,7 @@ test "applying a completion before prose preserves token boundaries, comments an
             client.change(uri, move [heme.TextEdit { range: edit.range, new_text: edit.new_text.clone() }])?
             assert client.workspace().documents.get(uri).get()?.text() == "${prefix}1 $suffix"
             assert client.diagnostics(uri).get()?.diagnostics.is_empty()
-            let locations = client.definition(uri, point)?.get()?
+            let locations = definition_sites(client.definition(uri, point)?).get()?
             assert locations.len() == 1 && locations[0].range.start.line == 0
             client.close(uri)?
         }

@@ -131,7 +131,7 @@ test "wrapped references stop at paragraph boundaries and new headings with bodi
     assert diagnostics(draft).is_empty()
     let missing = us("1. A lamp.\n2. The lamp of claim\n  ９.")
     let warnings = diagnostics(missing)
-    assert warnings.len() == 1 && warnings[0].code == .Some("missing-claim")
+    assert warnings.len() == 1 && warnings[0].code == .Some(.Text("missing-claim"))
     assert warnings[0].range.start == heme.Position { line: 2, character: 2 }
     assert warnings[0].range.end.character == 3
 }

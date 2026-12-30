@@ -121,8 +121,8 @@ test "specification edits at any boundary match a fresh session and stay queryab
             assert notes[i].range == expected[i].range && notes[i].code == expected[i].code
             assert notes[i].message == expected[i].message
         }
-        assert same_places(c.definition(uri, pos)?, fresh.definition(uri, pos)?)
-        assert same_places(c.references(uri, pos, true)?, fresh.references(uri, pos, true)?)
+        assert same_places(definition_sites(c.definition(uri, pos)?), definition_sites(fresh.definition(uri, pos)?))
+        assert same_places(c.references(uri, position: pos, include_declaration: true)?, fresh.references(uri, position: pos, include_declaration: true)?)
         assert c.hover(uri, pos)?.is_some() == fresh.hover(uri, pos)?.is_some()
         assert c.completion(uri, pos)?.is_some() == fresh.completion(uri, pos)?.is_some()
         fresh.shutdown()?

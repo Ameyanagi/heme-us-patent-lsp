@@ -17,7 +17,7 @@ test "one warning per broken range identifies the first absent ID without expand
     for warning in warnings {
         assert warning.severity == .Warning
         assert warning.source == .Some("heme-us-patent")
-        assert warning.code == .Some("missing-claim")
+        assert warning.code == .Some(.Text("missing-claim"))
         assert warning.message == "Claim 6 refers to Claim 3, which has no heading in this draft."
         assert warning.range.start.line == 2
     }
@@ -31,7 +31,7 @@ test "repeated numbers in a list are distinct from separate references" {
     let draft = us("1. A coupler.\n2. A cover.\n3. A body of claims 1, 2, or 1 with the coupler of claim 1.")
     let warnings = diagnostics(draft)
     assert warnings.len() == 1
-    assert warnings[0].code == .Some("repeated-reference")
+    assert warnings[0].code == .Some(.Text("repeated-reference"))
     assert warnings[0].range == draft.links[2].first.range
     assert draft.links[3].repeated.is_none()
 }
@@ -40,10 +40,10 @@ test "duplicate headings and references use the same normalized identity" {
     let draft = us("１２. A base.\n12. A shade.\n13. A lamp of claim １２ or １９.")
     let warnings = diagnostics(draft)
     assert warnings.len() == 2
-    assert warnings[0].code == .Some("duplicate-claim")
+    assert warnings[0].code == .Some(.Text("duplicate-claim"))
     assert warnings[0].message == "Claim 12 already has a heading on line 1."
     assert warnings[0].range.start.line == 1
-    assert warnings[1].code == .Some("missing-claim")
+    assert warnings[1].code == .Some(.Text("missing-claim"))
     assert warnings[1].message == "Claim 13 refers to Claim 19, which has no heading in this draft."
     assert warnings[1].range == draft.links[1].first.range
     assert draft.ambiguous.contains(12)
@@ -53,18 +53,18 @@ test "self reference and backwards range are independent structural warnings" {
     let draft = us("1. A foot.\n2. A frame of claims １～２ and claims ２～１.")
     let warnings = diagnostics(draft)
     assert warnings.len() == 2
-    assert warnings[0].code == .Some("self-reference")
+    assert warnings[0].code == .Some(.Text("self-reference"))
     assert warnings[0].range == draft.links[0].last.range
-    assert warnings[1].code == .Some("reversed-range")
+    assert warnings[1].code == .Some(.Text("reversed-range"))
     assert warnings[1].range == span(draft.links[1])
 }
 
 test "very noisy drafts report an explicit limit" {
     let warnings = diagnostics(us("1. A case.\n${" of claim 2".repeat(128)}"))
     assert warnings.len() == 101
-    assert warnings[100].code == .Some("warning-limit") && warnings[100].severity == .Information
+    assert warnings[100].code == .Some(.Text("warning-limit")) && warnings[100].severity == .Information
     let limited = diagnostics(Draft { limited: true })
-    assert limited.len() == 1 && limited[0].code == .Some("draft-limit")
+    assert limited.len() == 1 && limited[0].code == .Some(.Text("draft-limit"))
 }
 
 test "a one-number interval is one citation even when both endpoints are printed" {
@@ -158,12 +158,12 @@ test "an explicit final conjunction disambiguates a singular US comma list" {
 test "the same absent number points back to each distinct owner but never attributes an ambiguous owner" {
     let draft = us("1. A tray.\n2. A tray of claim 9.\n3. A lid of claim 9.\n4. A tray of claim 9.\n4. A lid.")
     let warnings = diagnostics(draft)
-    assert warnings.len() == 4 && warnings[0].code == .Some("duplicate-claim")
+    assert warnings.len() == 4 && warnings[0].code == .Some(.Text("duplicate-claim"))
     assert warnings[1].message.starts_with("Claim 2 refers to Claim 9,")
     assert warnings[2].message.starts_with("Claim 3 refers to Claim 9,")
     assert warnings[3].message == "Claim 9 has no heading in this draft."
     for i in 1..4 {
         assert warnings[i].range == draft.links[i - 1].first.range
-        assert warnings[i].code == .Some("missing-claim")
+        assert warnings[i].code == .Some(.Text("missing-claim"))
     }
 }

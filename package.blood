@@ -5,7 +5,7 @@ Package {
     caps: [.Stdio]
     deps: [Dep {
         name: "heme"
-        source: .Git { url: "https://github.com/Ameyanagi/heme-lsp.git", rev: "cb17d6ca482dddbe6fd755289e4db646bbf4c0e1", path: "heme" }
+        source: .Git { url: "https://github.com/Ameyanagi/heme-lsp.git", rev: "4fb9c4c58c669187d8344fdc48f63712a4eedec2", path: "heme" }
         caps: [.Stdio]
     }]
 }

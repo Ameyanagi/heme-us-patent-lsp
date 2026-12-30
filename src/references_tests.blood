@@ -5,10 +5,10 @@ test "wrapped lists preserve duplicate detection and span a missing interior num
     let warnings = diagnostics(draft)
     assert draft.claims.len() == 3 && draft.links.len() == 2
     assert warnings.len() == 2
-    assert warnings[0].code == .Some("missing-claim") && warnings[0].message.contains("Claim 2")
+    assert warnings[0].code == .Some(.Text("missing-claim")) && warnings[0].message.contains("Claim 2")
     assert warnings[0].range == span(draft.links[0])
     assert warnings[0].range.start.line == 2 && warnings[0].range.end.line == 3
-    assert warnings[1].code == .Some("repeated-reference")
+    assert warnings[1].code == .Some(.Text("repeated-reference"))
     assert warnings[1].range.start.line == 4
 }
 

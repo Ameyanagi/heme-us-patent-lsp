@@ -23,17 +23,17 @@ test "a preference points to its parent and each example shows exact comparisons
         assert detail.contains("Alternative Example 2")
         let lookup = c.hover(uri, point)?.get()?.contents.value
         assert lookup.contains("17 to 20 µm inclusive") && lookup.contains("inside")
-        let origin = c.definition(uri, point)?.get()?
+        let origin = definition_sites(c.definition(uri, point)?).get()?
         assert origin.len() == 1 && origin[0].range.start == base
-        let parent = c.definition(uri, fine)?.get()?
+        let parent = definition_sites(c.definition(uri, fine)?).get()?
         assert parent.len() == 1 && parent[0].range.start == middle
-        assert c.references(uri, fine, true)?.get()?.len() == 9
-        assert c.references(uri, point, false)?.get()?.len() == 8
+        assert c.references(uri, position: fine, include_declaration: true)?.get()?.len() == 9
+        assert c.references(uri, position: point, include_declaration: false)?.get()?.len() == 8
         let symbols = c.symbols(uri)?.get()?
         assert symbols.len() == 7 && symbols[0].name == "Detailed Description" && symbols[0].range.end.line == 3
         assert symbols[3].name == "Alternative Example 2" && symbols[4].name == "Comparative Example 1"
         assert symbols[5].name == "Claim 1" && symbols[6].name == "Claim 2"
-        assert c.definition(uri, ref)?.get()?[0].range == symbols[5].selection_range
+        assert definition_sites(c.definition(uri, ref)?).get()?[0].range == symbols[5].selection_range
         assert c.completion(uri, ref)?.get()?.items[0].label == "Claim 1"
         c.shutdown()?
     }
@@ -52,7 +52,7 @@ test "editing only the enclosing preference creates a linked warning without num
     let report = c.diagnostics(uri).get()?
     assert report.version == .Some(2) && report.diagnostics.len() == 1
     let warning = report.diagnostics[0]
-    assert warning.range == span && warning.severity == .Warning && warning.code == .Some("preference-range")
+    assert warning.range == span && warning.severity == .Warning && warning.code == .Some(.Text("preference-range"))
     assert warning.source == .Some("heme-us-patent") && warning.message.contains("upper") && warning.message.contains("15–19")
     assert warning.related_information.len() == 1 && warning.related_information[0].location.range.contains(edit.start)
     assert c.code_actions(uri, span)?.get()?.is_empty()
@@ -152,7 +152,7 @@ test "only explicit empty intervals and demonstrably non-nested edges warn and n
         ("10 to 30 µm; preferably 8–20 µm", "preference-range"), ("10–20 µm, preferably 8–23 µm", "preference-range")] {
         c.replace(uri, "Description\nThe thickness is $input.\nClaims\n1. A tray.\n2. A tray of claim 9.")?
         let notes = c.diagnostics(uri).get()?.diagnostics
-        assert notes.len() == 2 && notes[0].code == .Some("missing-claim") && notes[1].code == .Some(code.clone())
+        assert notes.len() == 2 && notes[0].code == .Some(.Text("missing-claim")) && notes[1].code == .Some(.Text(code.clone()))
         let number = notes[1].range
         let claim = notes[0].range
         assert c.code_actions(uri, number)?.get()?.is_empty()

@@ -22,18 +22,18 @@ test "illustrated options distinguish named embodiments, comparisons and listed-
             "Comparative Example 1", "stainless steel", "comparative only", "listed only"] {
             assert table.contains(phrase)
         }
-        let locations = c.definition(uri, copper.end)?.get()?
+        let locations = definition_sites(c.definition(uri, copper.end)?).get()?
         assert locations.len() == 2 && locations[0].range.start.line == 3 && locations[1].range.start.line == 7
         for loc in locations {
-            assert loc.uri == uri && c.definition(uri, loc.range.start)?.get()?[0].range == copper
+            assert loc.uri == uri && definition_sites(c.definition(uri, loc.range.start)?).get()?[0].range == copper
         }
-        assert c.definition(uri, steel)?.get()?[0].range.start.line == 5
-        assert c.definition(uri, titanium)?.get()?.is_empty()
+        assert definition_sites(c.definition(uri, steel)?).get()?[0].range.start.line == 5
+        assert definition_sites(c.definition(uri, titanium)?).get()?.is_empty()
         assert c.hover(uri, brass)?.get()?.contents.value.contains("comparative only")
-        assert c.references(uri, cue, true)?.get()?.len() == 10
-        assert c.references(uri, copper.start, false)?.get()?.len() == 2
+        assert c.references(uri, position: cue, include_declaration: true)?.get()?.len() == 10
+        assert c.references(uri, position: copper.start, include_declaration: false)?.get()?.len() == 2
         c.replace(uri, MATERIALS.replace("Example 1\r\nThe plate material is copper", "Example 1\r\nThe plate material is titanium"))?
-        assert c.definition(uri, titanium)?.get()?.len() == 1
+        assert definition_sites(c.definition(uri, titanium)?).get()?.len() == 1
         assert c.hover(uri, titanium)?.get()?.contents.value.contains("Example 1")
         c.replace(uri, MATERIALS)?
         assert c.diagnostics(uri).get()?.diagnostics.is_empty()
@@ -55,7 +55,7 @@ test "illustrated options require a matching category and explicit affirmative s
         "Example 1\nThe plate material is copper\nor bronze.", "Example 1\n// The plate material is copper.",
         "Example 1\nAbstract\nThe plate material is copper.", "Claims\n1. The plate material is copper."] {
         c.replace(uri, "$intro$line")?
-        assert c.definition(uri, point)?.get()?.is_empty()
+        assert definition_sites(c.definition(uri, point)?).get()?.is_empty()
     }
     c.shutdown()?
 }

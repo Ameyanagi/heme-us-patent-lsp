@@ -136,7 +136,7 @@ test "an edited range containing a repeated endpoint remains navigable after a l
     assert endpoint.range.start.line == 4
     assert target(draft, endpoint.range.end) == .Some(endpoint)
     let warnings = findings(mut draft, new)
-    assert warnings.len() == 1 && warnings[0].code == .Some("repeated-reference")
+    assert warnings.len() == 1 && warnings[0].code == .Some(.Text("repeated-reference"))
     assert warnings[0].range == endpoint.range
     let options = suggestions(new, draft, endpoint.range.start)
     assert options is .Some(list) && list.items[1].text_edit is .Some(edit) && edit.range == endpoint.range

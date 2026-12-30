@@ -18,7 +18,7 @@ test "standalone cancellation, deletion and reserved labels cannot satisfy a loc
         let draft = us("1. A lamp.\n3. $body\n4. A lamp of claim 3.")
         assert draft.listing_marker && draft.claims.len() == 2 && !draft.first_claim.contains(3)
         let warnings = diagnostics(draft)
-        assert warnings.len() == 1 && warnings[0].code == .Some("missing-claim")
+        assert warnings.len() == 1 && warnings[0].code == .Some(.Text("missing-claim"))
     }
     for body in ["Deleted records are archived.", "Reserved memory blocks are cleared.",
         "(Reservoir) An insulated tank.", "(Previously canceled) A replacement lamp."] {

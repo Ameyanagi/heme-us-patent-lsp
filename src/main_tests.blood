@@ -12,6 +12,12 @@ priv fn published(messages: Vec<std.bytes.Bytes>) -> Vec<heme.Diagnostic> fails 
     std.json.Cursor.new(messages[0]).field("params")?.field("diagnostics")?.decode<Vec<heme.Diagnostic>>()?
 }
 
+// The server answers with a plain list, also for a single target.
+priv fn definition_sites(answer: Option<heme.GotoResult>) -> Option<Vec<heme.Location>> from {} {
+    let .Some(.Locations(found)) = answer else { return .None }
+    .Some(found.clone())
+}
+
 test "incremental repair updates diagnostics and every query, stale edits do nothing" {
     let app = server()
     let init = app.handle(INIT)?
@@ -24,7 +30,7 @@ test "incremental repair updates diagnostics and every query, stale edits do not
     assert initial.len() == 1
     let warnings = published(initial)?
     assert warnings.len() == 1
-    assert warnings[0].code == .Some("missing-claim")
+    assert warnings[0].code == .Some(.Text("missing-claim"))
     assert warnings[0].range.start == heme.Position { line: 1, character: 15 }
     let fix = app.handle(FIX)?
     assert fix.len() == 1 && published(fix)?.is_empty()
@@ -123,7 +129,7 @@ test "an incremental line break moves the diagnostic without creating another cl
     let _ = app.handle(OPEN)?
     let wrap = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///lamp.uspat","version":2},"contentChanges":[{"range":{"start":{"line":1,"character":15},"end":{"line":1,"character":15}},"text":"\r\n   "}]}}"#
     let moved = published(app.handle(wrap)?)?
-    assert moved.len() == 1 && moved[0].code == .Some("missing-claim")
+    assert moved.len() == 1 && moved[0].code == .Some(.Text("missing-claim"))
     assert moved[0].range.start == heme.Position { line: 2, character: 3 }
     let outline = app.handle(SYMBOLS)?
     let symbols = std.json.Cursor.new(outline[0]).field("result")?.decode<Vec<heme.DocumentSymbol>>()?
@@ -142,7 +148,7 @@ test "duplicate claim warnings point to the earlier heading when supported" {
     let _ = s.handle(READY)?
     let request = OPEN.replace("2. 💡 of claim 9.", "1. A duplicate.")
     let findings = published(s.handle(request)?)?
-    assert findings.len() == 1 && findings[0].code == .Some("duplicate-claim")
+    assert findings.len() == 1 && findings[0].code == .Some(.Text("duplicate-claim"))
     assert findings[0].related_information.len() == 1
     let first = findings[0].related_information[0].location
     assert first.uri == "file:///lamp.uspat" && first.range.start.line == 0 && first.range.end.character == 1
@@ -183,7 +189,7 @@ test "a hover omits only the missing message that is already published at the ca
     let _ = app.handle(INIT)?
     let _ = app.handle(READY)?
     let warnings = published(app.handle(OPEN)?)?
-    assert warnings.len() == 1 && warnings[0].code == .Some("missing-claim")
+    assert warnings.len() == 1 && warnings[0].code == .Some(.Text("missing-claim"))
     for caret in ["15", "16"] {
         let reply = app.handle(HOVER.replace("15", caret))?
         std.json.Cursor.new(reply[0]).field("result")?.as_null()?
@@ -210,7 +216,7 @@ test "a missing hover remains available beyond the diagnostic limit" {
     let _ = app.handle(READY)?
     let more = r#"\n   claim 9."#.repeat(100)
     let warnings = published(app.handle(OPEN.replace("claim 9.", "claim 9.$more"))?)?
-    assert warnings.len() == 101 && warnings[100].code == .Some("warning-limit")
+    assert warnings.len() == 101 && warnings[100].code == .Some(.Text("warning-limit"))
     let last = HOVER.replace(r#""line":1,"character":15"#, r#""line":101,"character":9"#)
     let reply = app.handle(last)?
     let message = std.json.Cursor.new(reply[0]).field("result")?.field("contents")?.field("value")?.as_str()?
