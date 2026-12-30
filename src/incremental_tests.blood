@@ -78,6 +78,8 @@ test "random editing sequences match a fresh parse after each cut, paste or line
         "測定", "Ｐａｎｅｌ", "résumé", "2025", "🚦", "💧", "ΔT", "β", "１～３", "　", "４Ａ",
         " claim 1, 88,\n or 77.", " of\nClaim 1\n", " and 3 or more", " in 2", "U.S. Pat. No. 123456 claim 9",
         "claims 1/9", "\nClaims 4, 5 and 7–9 (canceled)\n", " any preceding claim", " claim 9 of US 123456",
+        "\nClaims: 1. A lens.\n", "\nRemarks/Arguments\n", "claim 1, 2–3, or\n   9.",
+        "U.S. Patent No. RE45,123,\n  claim 9", " (withdrawn, currently amended) ", "\nClaim 9\n",
         "\nWhat is claimed:\n", "\nRemarks\n", "\nAbstract\n", "\nSummary\n", "\n1. (canceled)\n"]
     let text = "1. A lamp.\r\n2. A lamp of claim 1.\n3. A panel of claims 1 through\r  ２ or 1.\n4. A method comprising:\n   1. a stage;\n   2. a test.\n5. A shade of claim 99.\n"
     if seed % 4 == 0 {
@@ -146,7 +148,7 @@ test "new status, external, wrapped conjunction, lookbehind and punctuation guar
         compare_change(before, before.replace("   or 88.", line), true)
     }
     let block = "1. A lamp.\n2. A lamp of\n   Claim 1\n  and a post of claim 9.\n3. A cap."
-    compare_change(block, block.replace("lamp of", "lamp."), true)
+    compare_change(block, block.replace("lamp of", "lamp."), false)
     for row in ["Claims 3, 4 (canceled)", "Claim 4 [Canceled]", "7. Canceled."] {
         compare_change(before, "$before\n$row", false)
     }
@@ -154,6 +156,18 @@ test "new status, external, wrapped conjunction, lookbehind and punctuation guar
         "claim 9 in 3 colors", "claims 1/9", "any preceding claim", "claim 1 and 3 or more screws"] {
         compare_change(before, before.replace("claim 9.", "$phrase."), true)
     }
+}
+
+test "changing the line before an ambiguous standalone claim or editing an inline label rebuilds safely" {
+    let prose = "1. A lamp.\n2. The lamp of\n   Claim 1\n   with a shade.\n3. A tray of claim 9."
+    let heading = prose.replace("lamp of\n", "lamp.\n")
+    assert choices(prose.clone()).len() == 2 && choices(heading.clone()).is_empty()
+    compare_change(prose, heading, false)
+    compare_change(heading, prose, false)
+    let inline = "Background\nWhat is claimed is: 1. A lamp.\n2. A lamp of claim 1.\nRemarks/Arguments\n1. Claim 9."
+    compare_change(inline, inline.replace("lamp of claim 1", "lamp of claim 9"), true)
+    compare_change(inline, inline.replace("What is claimed is: ", "What is claimed is:\n"), false)
+    compare_change(inline, inline.replace("Remarks/Arguments", "Discussion"), false)
 }
 
 test "changing a wrapped attribution updates the following line and retains later local links" {

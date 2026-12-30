@@ -151,6 +151,31 @@ test "known US opening and closing labels isolate claims from numbered sections"
     }
 }
 
+test "a pasted first heading can follow a recognized colon label on the same line" {
+    for title in ["What is claimed is:", "Claims:", "What I claim is:", "Listing of Claims:", "WE CLAIM:"] {
+        let lead = "  $title  "
+        let text = "1. A figure of claim 8.\n${lead}1. A lamp.\n2. A lamp of claim 1.\nREMARKS/ARGUMENTS\n4. The rejection of claim 8."
+        let draft = us(text)
+        assert draft.sectioned && draft.claims.len() == 2 && draft.claims[0].preview == "A lamp."
+        assert draft.claims[0].heading.range.start == heme.Position { line: 1, character: lead.len() }
+        assert draft.links.len() == 1 && draft.links[0].first.id == 1 && diagnostics(draft).is_empty()
+    }
+    let named = us("Background\nWhat is claimed is: Claim 1: A method comprising:\n    1. sampling data;\n    2. storing data.\n2. The method of claim 1.")
+    assert named.claims.len() == 2 && named.claims[0].block.end.line == 3 && diagnostics(named).is_empty()
+    let label = us("What is claimed is: 1. (canceled)\n2. The lamp of claim 1.")
+    assert label.listing_marker && label.claims.len() == 1 && diagnostics(label).len() == 1
+    let prose = us("1. A lamp.\nClaims: this line is ordinary prose about claim 1.\n2. A lid.")
+    assert !prose.sectioned && prose.claims.len() == 2 && prose.links.len() == 1
+}
+
+test "remarks and arguments headings exclude subsequent numbered material" {
+    for label in ["REMARKS/ARGUMENTS", "Remarks / Arguments:", "Remarks and Arguments"] {
+        let text = "1. A lamp.\n$label\n4. The rejection of claim 8."
+        let draft = us(text)
+        assert draft.claims.len() == 1 && draft.links.is_empty() && choices(text.clone()).is_empty()
+    }
+}
+
 test "size labels are prose and whole line notes stay quiet" {
     let draft = us("1. A #8 screw according to claim 9.\n  #8 screw of claim 7.\n  # claim 8\n  #review claim 5\n  // claim 4")
     assert draft.links.len() == 2

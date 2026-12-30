@@ -241,6 +241,18 @@ test "a status list between claims suppresses repairs without adding local warni
     assert choices("1. (Withdrawn - Previously Presented) A pin.\n2. A pin of claim 9.").is_empty()
 }
 
+test "wrapped claim words and status rows outside the claim section leave repairs available" {
+    let body = "1. A lamp.\n2. The lamp according to\n  Claim 1\n  additionally comprising a shade.\n3. A tray for the lamp of claim 9."
+    for text in [body.clone(), "What is claimed is:\n$body\nRemarks\nClaim 1",
+        "Claims 3–5 (canceled)\nClaims:\n$body", "Background\nClaim 1\nClaims:\n$body\nRemarks/Arguments\nClaims 8-10 (canceled)"] {
+        let draft = us(text)
+        assert !draft.listing_marker && draft.links.len() == 2
+        assert choices(text.clone()).len() == 2
+    }
+    assert choices("What is claimed is: 1. A lamp.\n2. A lamp of claim 9.\nRemarks\nClaim 7").len() == 1
+    assert choices("Claims:\n$body\nClaim 7").is_empty()
+}
+
 test "deleting a list or range number cannot turn the remaining explicit word into a single reference" {
     for lead in ["claim , ", "claim or ", "claim - ", "through ", "or ", "and/or ", "claims one and ",
         "1 - ", "1, ", "1; ", "1– ", "1 / ", "1 & ", "1 to ", "1,\n   ", "1 –\n  ",

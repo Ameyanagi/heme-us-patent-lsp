@@ -63,30 +63,41 @@ priv fn Columns.mark(mut col: Columns, line: str, n: Number) -> Mark {
     Mark { id: n.id, range: heme.Range { start, end } }
 }
 
+// A nonzero offset points to a heading pasted after a claim section label.
 @derive(Copy)
-priv enum Section { Claims, Other, Boundary, Body }
+priv enum Section { Claims(u64), Other, Boundary, Body }
 
 priv fn section(s: str) -> Section {
     if incomplete_heading(s) || status_row(s) { return .Boundary }
-    if s.len() > 70 { return .Body }
-    let end = if s.ends_with(":") { s.len() - 1 } else { s.len() }
+    if s.is_empty() || !std.text.is_ascii_alpha(s.byte(0)) { return .Body }
+    let limit = std.num.min(s.len(), 70)
+    let end = std.text.find_byte_in(s, 0, limit, ':')
+    if end == limit && limit < s.len() { return .Body }
     let raw: view str = s[..end].trim_end_view()
     let label = std.text.ascii_lower_str(raw.to_owned())
-    match label {
+    let kind: Section = match label {
         "claims" | "what is claimed is" | "we claim" | "i claim" | "i/we claim" |
         "the invention claimed is" | "what i claim is" | "what we claim is" |
         "listing of claims" | "amendments to the claims" | "in the claims" | "claim listing" |
         "what is claimed" | "it is claimed" | "what is claimed as new is" |
-        "having described the invention, what is claimed is" => .Claims,
+        "having described the invention, what is claimed is" => .Claims(0),
         "abstract" | "summary" | "background" | "description" | "specification" |
         "drawings" | "brief description of the drawings" | "detailed description" |
         "abstract of the disclosure" | "abstract of the invention" |
         "field of the invention" | "background of the invention" | "summary of the invention" |
         "brief summary of the invention" | "title of the invention" | "description of the invention" |
         "detailed description of the invention" | "brief description of the invention" |
-        "remarks" | "notes" | "references" | "examples" => .Other,
+        "remarks" | "remarks/arguments" | "remarks / arguments" | "remarks and arguments" |
+        "notes" | "references" | "examples" => .Other,
         _ => .Body,
     }
+    if end + 1 >= s.len() { return kind }
+    if !(kind is .Claims(_)) { return .Body }
+    let body = spaces(s, end + 1)
+    if heading(s, body).is_some() || incomplete_heading(s[body..]) || status_row(s[body..]) {
+        return .Claims(body)
+    }
+    .Body
 }
 
 priv fn has_claims_section(doc: heme.Document) -> bool {
@@ -94,7 +105,7 @@ priv fn has_claims_section(doc: heme.Document) -> bool {
         let .Some(line) = doc.line(i) else { continue }
         let s: view str = line[..comment_start(line)]
         let start = spaces(s, 0)
-        if start < s.len() && section(s[start..trimmed_end(s)]) is .Claims { return true }
+        if start < s.len() && section(s[start..trimmed_end(s)]) is .Claims(_) { return true }
     }
     false
 }
@@ -224,7 +235,8 @@ priv fn segment(mut draft: Draft, mut col: Columns, doc: heme.Document, s: str, 
         record_id(mut draft, mark.id, index)
         draft.claims.push(Claim { heading: mark, block, has_status: h.has_status })
         reader.active = true
-        reader.heading_indent = indent(s, start)
+        // A same-line label is not indentation for a following method list.
+        reader.heading_indent = indent(s, spaces(s, 0))
         reader.step_indent = .None
         body = h.body
     }
@@ -258,14 +270,25 @@ priv fn scan_lines(doc: heme.Document, first: u64, after: u64, initially_enabled
         let start = spaces(s, 0)
         if start == s.len() { reader.pending = .None; continue }
         match section(s[start..trimmed_end(s)]) {
-            .Claims => { enabled = true; reader.active = false; continue },
+            .Claims(offset) => {
+                enabled = true
+                reader = Reader {}
+                if offset == 0 { continue }
+                start += offset
+                let row: view str = s[start..trimmed_end(s)]
+                if status_row(row) || incomplete_heading(row) {
+                    draft.listing_marker = true
+                    continue
+                }
+            },
             .Other => { enabled = false; reader.active = false; continue },
             .Boundary => {
                 // A US status-only row or an unfinished named heading can
                 // account for a missing number without declaring a claim.
-                draft.listing_marker = true
+                if !enabled { continue }
                 if !reader.active || !incomplete_heading(s[start..trimmed_end(s)]) ||
                     !expects_reference(doc, i) {
+                    draft.listing_marker = true
                     reader.active = false
                     continue
                 }

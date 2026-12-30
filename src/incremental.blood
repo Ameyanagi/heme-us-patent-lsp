@@ -101,6 +101,11 @@ priv fn reuse(mut draft: Draft, previous: heme.Document, doc: heme.Document) -> 
     let stop = if has_tail { end + 1 } else { end }
     let next = scan_lines(doc, start, stop, start > 0 || !draft.sectioned)
     if next.limited { return false }
+    // Changing a lead-in can turn a bare "Claim 1" on the next line
+    // into body text or back into a boundary. If an affected window
+    // could change the draft-wide status flag, re-evaluate all markers.
+    if next.listing_marker != draft.listing_marker &&
+        (next.listing_marker || has_boundary(previous, start, old_end)) { return false }
     if has_tail {
         let cut = std.slice.partition_point(next.claims, |c| { c.block.start.line < end })
         if cut == next.claims.len() || next.claims[cut].heading != shift_mark(draft.claims[after].heading, change) {
