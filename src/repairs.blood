@@ -27,6 +27,19 @@ priv fn single_owner(draft: Draft, mark: Mark) -> Option<u64> {
     draft.first_claim.lookup(link.owner)
 }
 
+priv fn after_separator(prefix: str) -> bool {
+    let end = trimmed_end(prefix)
+    if end == 0 { return false }
+    let at = prefix.floor_char_boundary(end - 1)
+    if symbolic_range(prefix, at).is_some() { return true }
+    if prefix.matches_at(at, ",") || prefix.matches_at(at, ";") ||
+        prefix.matches_at(at, "/") || prefix.matches_at(at, "&") { return true }
+    // Preserve "according to claim" but not "1 to claim".
+    if end < 4 || !prefix.is_char_boundary(end - 2) || !folded_at(prefix, end - 2, "to") { return false }
+    let before = trimmed_end(prefix[..end - 2])
+    before > 0 && before < end - 2 && digit(prefix, prefix.floor_char_boundary(before - 1)).is_some()
+}
+
 // Accept a narrower grammar than navigation. In particular an unfinished
 // list, a wrapped introducer or a following measurement can be ambiguous.
 priv fn explicit_reference(s: str, n: Number, final_line: bool) -> bool {
@@ -34,7 +47,7 @@ priv fn explicit_reference(s: str, n: Number, final_line: bool) -> bool {
     let suffix: view str = s[tail..]
     let .Some(at) = word_before(s, n.start, "claim") else { return false }
     let .Some(intro) = intro_at(s, at) else { return false }
-    if intro.plural || word_before(s, at, "or").is_some() || word_before(s, at, "and").is_some() ||
+    if intro.plural || after_separator(s[..at]) || word_before(s, at, "or").is_some() || word_before(s, at, "and").is_some() ||
         word_before(s, at, "through").is_some() { return false }
     if final_line && (suffix == "." || suffix.is_empty()) { return true }
     suffix.starts_with(",") && after_word(s, spaces(s, tail + 1), "wherein").is_some()
@@ -69,6 +82,10 @@ priv fn repair_width(doc: heme.Document, mark: Mark, owner: Claim) -> Option<boo
     let s: view str = raw[..trimmed_end(raw[..stop])]
     let start = doc.offset_at(mark.range.start)? - base
     if start >= s.len() { return .None }
+    if line > owner.block.start.line && word_before(s, start, "claim") == .Some(spaces(s, 0)) {
+        let preceding = doc.line(line - 1)?
+        if after_separator(preceding[..comment_start(preceding)]) { return .None }
+    }
     if source_hint(s[..start]) { return .None }
     for i in owner.block.start.line..line {
         let previous = doc.line(i)?

@@ -91,6 +91,7 @@ priv fn suggestions(doc: heme.Document, draft: Draft, point: heme.Position) -> O
         let lead: view str = line[..start]
         let local = point.at_or_before(active.block.end) && insertion_slot(lead, body).is_some()
         if !local && wrapped_insertion(doc, active, point.line, lead).is_none() { return .None }
+        if external_tail(line, end) { return .None }
     }
     let wide = if cursor > start { line.byte(cursor - 1) >= 128 }
         else if start < end { line.byte(start) >= 128 }

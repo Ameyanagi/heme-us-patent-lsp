@@ -174,7 +174,8 @@ priv fn intro_at(s: str, at: u64) -> Option<Intro> {
     let end = at + if plural { 6 } else { 5 }
     let digits = spaces(s, end)
     if digits == end && end < s.len() { return .None }
-    if external_before(s, at) || external_after(s, digits) { return .None }
+    if external_before(s, at) { return .None }
+    if number(s, digits) is .Some(n) && external_tail(s, n.end) { return .None }
     .Some(Intro { digits, plural: plural || list_qualifier(s, at) || comma_alternatives(s, digits, false) })
 }
 

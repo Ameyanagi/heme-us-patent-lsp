@@ -9,10 +9,23 @@ priv fn us_publication_marker(s: str) -> bool {
     let start = s.floor_char_boundary(s.len() - std.num.min(s.len(), 48))
     let raw: view str = s[start..]
     let text = std.text.ascii_lower_str(raw.to_owned())
+    let end = text.len()
+    if end >= 6 && text.matches_at(end - 6, "pct/") &&
+        std.text.is_ascii_alpha(text.byte(end - 2)) && std.text.is_ascii_alpha(text.byte(end - 1)) &&
+        (end == 6 || !std.text.is_ascii_alnum(text.byte(end - 7))) { return true }
+    // A letter prefix on its own can also be a component number. Require
+    // a publication marker before it, as in "Patent No. RE45,123".
+    for prefix in ["re", "pp", "ai", "d", "h", "t"] {
+        if !text.ends_with(prefix) { continue }
+        let before = end - prefix.len()
+        if before > 0 && !std.text.is_ascii_alnum(text.byte(before - 1)) { end = trimmed_end(text[..before]) }
+        break
+    }
+    let marker: view str = text[..end]
     for word in ["patent no.", "patent no", "patent number", "pat. no.", "patent", "pat.",
         "pub. no.", "publication no.", "application no.", "u.s.", "us", "ep", "wo", "jp"] {
-        if !text.ends_with(word) { continue }
-        let at = text.len() - word.len()
+        if !marker.ends_with(word) { continue }
+        let at = end - word.len()
         if at == 0 || !std.text.is_ascii_alnum(text.byte(at - 1)) { return true }
     }
     false
@@ -108,12 +121,34 @@ priv fn local_body(doc: heme.Document, line: u64, s: str, body: u64) -> u64 {
     body
 }
 
-// Also recognize "claim 9 of U.S. Patent No. 9,123,456". Keep a local
-// reference earlier on the same line independent of this phrase.
-priv fn external_after(s: str, digits: u64) -> bool {
-    let .Some(n) = number(s, digits) else { return false }
-    let at = spaces(s, n.end)
-    if at == n.end || at == s.len() { return false }
+// A trailing source may govern a short list or range. Use only the
+// number and separator grammar here. Calling intro_at would recurse.
+priv fn group_end(s: str, first: u64) -> u64 {
+    let end = first
+    for _ in 0..32 {
+        let at = spaces(s, end)
+        if at == s.len() { break }
+        if range_operator(s, end) is .Some(next) { at = spaces(s, next) }
+        else {
+            let punctuation = s.matches_at(at, ",") || s.matches_at(at, ";") || s.matches_at(at, "/")
+            if punctuation { at = spaces(s, at + 1) }
+            if us_conjunction(s, at) is .Some(join) { at = spaces(s, join) }
+            else if !punctuation { break }
+        }
+        if after_word(s, at, "claim") is .Some(next) { at = spaces(s, next) }
+        else if after_word(s, at, "claims") is .Some(next) { at = spaces(s, next) }
+        let .Some(n) = number(s, at) else { break }
+        end = n.end
+    }
+    end
+}
+
+// Also recognize "claims 9–12 of U.S. Patent No. 9,123,456". Completion
+// checks the same suffix when the first number has just been deleted.
+priv fn external_tail(s: str, first: u64) -> bool {
+    let finish = group_end(s, first)
+    let at = spaces(s, finish)
+    if at == s.len() { return false }
     let end = if after_word(s, at, "of") is .Some(end) { end }
         else if after_word(s, at, "in") is .Some(end) { end }
         else if after_word(s, at, "from") is .Some(end) { end }
@@ -124,7 +159,8 @@ priv fn external_after(s: str, digits: u64) -> bool {
     let i = from
     while i < s.len() && i - from < 48 {
         if digit(s, i).is_some() { return us_publication_marker(s[from..i].trim_end_view()) }
-        if !std.text.is_ascii_alpha(s.byte(i)) && !is_space(s, i) && !s.matches_at(i, ".") { return false }
+        if !std.text.is_ascii_alpha(s.byte(i)) && !is_space(s, i) &&
+            !s.matches_at(i, ".") && !s.matches_at(i, "/") { return false }
         i += std.text.scalar_len(s.byte(i))
     }
     false

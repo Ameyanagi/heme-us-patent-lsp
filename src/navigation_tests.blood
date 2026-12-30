@@ -201,6 +201,17 @@ test "a reference attributed to another patent stays out of completion on a wrap
     }
 }
 
+test "an erased claim number before an explicit external source cannot suggest a local heading" {
+    let lead = "2. The lamp of claim "
+    let point = heme.Position { line: 1, character: lead.len() }
+    for tail in ["of the '456 patent", " of U.S. Pat. No. RE45,123",
+        "or 10 of the parent application", "–12 of U.S. Patent No. 9,123,456",
+        "from International Application No. PCT/US2024/012345"] {
+        let doc = snapshot("1. A lamp.\n${lead}$tail.", .Utf16, 1)
+        assert suggestions(doc, parse(doc), point).is_none()
+    }
+}
+
 test "a wrapped singular list supports completion both before its final digits and at the interior item" {
     let doc = snapshot("1. A lamp.\n2. A lamp of claim 1, 99,\n  or ", .Utf16, 1)
     let draft = parse(doc)

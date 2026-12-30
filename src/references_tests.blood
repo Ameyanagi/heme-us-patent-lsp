@@ -173,6 +173,22 @@ test "a named source or a wrapped publication number qualifies just the adjacent
     assert current.links.len() == 2 && diagnostics(current).len() == 1
 }
 
+test "prefixed publication numbers and a source after a grouped citation exclude all its members" {
+    for phrase in ["U.S. Patent No. RE45,123 claim 9", "U.S. Patent No. D912,345 claim 9",
+        "U.S. Pat. No. PP34,567 B2, claim 9", "claim 9 of U.S. Pat. No. D912,345",
+        "claims 9 and 10 of U.S. Patent No. 9,123,456", "claims 9–12 of U.S. Patent No. 9,123,456",
+        "claims 9, 10, or 11 through 13 of the '456 patent", "claim 9 or claim 11 of the parent application",
+        "claim 9 of International Application No. PCT/US2024/012345", "claims 1/9 in PCT/EP2025/012345",
+        "International Application No. PCT/GB2024/012345, claim 9"] {
+        let draft = us("1. A lamp.\n2. A lamp of claim 1, as compared with $phrase.")
+        assert draft.links.len() == 1 && draft.links[0].first.id == 1 && diagnostics(draft).is_empty()
+    }
+    for prose in ["model D123", "reference H442", "wire T12", "Plate RE44"] {
+        let draft = us("1. A lamp.\n2. A lamp of $prose claim 9.")
+        assert draft.links.len() == 1 && diagnostics(draft).len() == 1
+    }
+}
+
 test "a singular list may wrap before its final conjunction but stops at a quantity" {
     for line in ["   or 88.", "AND 88.", "   or claim 88.", "   or 88, wherein a lamp has a switch."] {
         let draft = us("1. A widget.\n2. The widget of claim 1, 99,\n$line")
