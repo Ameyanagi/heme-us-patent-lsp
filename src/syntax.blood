@@ -99,7 +99,12 @@ priv fn heading(s: str, start: u64) -> Option<Heading> {
         has_status = true
         body = tag.end
         if s.matches_at(body, ":") || s.matches_at(body, ".") { body += 1 }
-    } else if body == n.end { return .None }
+    } else if body == n.end {
+        // Keep an unfamiliar amendment label visible on a named heading
+        // and avoid suggesting a repair on a possibly modified claim set.
+        if !status_hint(s[spaces(s, body)..]) { return .None }
+        has_status = true
+    }
     .Some(Heading { number: n, body, has_status })
 }
 

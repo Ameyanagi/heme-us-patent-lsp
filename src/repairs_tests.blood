@@ -179,6 +179,23 @@ test "nonstandard status markers cannot supply or receive a repair" {
     }
 }
 
+test "status-like leading labels prevent an edit without treating technical prose as a label" {
+    for label in ["(canceled without prejudice)", "(previously canceled)", "(Deleted)", "[Reserved]",
+        "(Withdrawn, Currently Amended) A shade.", "(Withdrawn; previously presented)",
+        "[Canceled by amendment]", "(withdrawn from consideration)", "(amended in part)",
+        "[not entered on July 1]", "(previously presented with changes)"] {
+        assert choices("1. A lamp.\n2. A base.\n3. $label\n4. A lamp of claim 9.").is_empty()
+        assert choices("1. A lamp.\n2. A base.\n3. $label A lamp of claim 9.").is_empty()
+        assert choices("1. A lamp.\n2. A base.\n3.\n   $label\n4. A lamp of claim 9.").is_empty()
+        assert choices("1. A lamp.\n2. A base.\nClaim 3 $label\n4. A lamp of claim 9.").is_empty()
+    }
+    for phrase in ["(Reservoir) A tank.", "[Present value] An estimator.", "(Cancellation circuit) A sensor.",
+        "A lamp (reserved battery power).", "A lamp. // [Previously canceled]", "Reserved memory is mapped.",
+        "Deleted entries are archived."] {
+        assert choices("1. $phrase\n2. A lamp of claim 9.").len() == 1
+    }
+}
+
 test "unparsed or foreign dependencies in the source, target or its ancestors block repair" {
     for phrase in ["any preceding claim", "claims one or two", "the previous claim.", "claims 1/7",
         "U.S. Pat. No. 9,123,456 claim 9, wherein", "any earlier claim\n   or claims two and three"] {

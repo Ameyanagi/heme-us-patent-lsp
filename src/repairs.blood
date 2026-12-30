@@ -89,7 +89,7 @@ priv fn has_status(draft: Draft) -> bool {
     if draft.listing_marker { return true }
     for claim in draft.claims {
         let s = claim.preview
-        if claim.has_status || status(s, 0).is_some() || bare_status(s, 0) { return true }
+        if claim.has_status || status(s, 0).is_some() || bare_status(s, 0) || status_hint(s) { return true }
     }
     false
 }

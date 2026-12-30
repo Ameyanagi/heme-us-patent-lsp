@@ -1,7 +1,7 @@
 namespace uspatentls
 
 test "combined withdrawal and amendment labels preserve the body and heading" {
-    for separator in [" - ", " – ", "— ", "-", "–", " — "] {
+    for separator in [" - ", " – ", "— ", "-", "–", " — ", ", ", "; ", ";"] {
         let draft = us("Claim 1 (Withdrawn${separator}Currently Amended): A hinge.\nClaim 2 (original): The hinge of claim 1.")
         assert draft.claims.len() == 2
         assert draft.claims[0].heading.id == 1 && draft.claims[0].preview == "A hinge."
@@ -10,6 +10,21 @@ test "combined withdrawal and amendment labels preserve the body and heading" {
     }
     assert status("(withdrawn to currently amended)", 0).is_none()
     assert status("(withdrawn - proposed)", 0).is_none()
+}
+
+test "standalone cancellation, deletion and reserved labels cannot satisfy a local reference" {
+    for body in ["(canceled without prejudice)", "Canceled Without Prejudice.", "[cancelled without prejudice]",
+        "(Previously Canceled)", "[previously cancelled]", "(Deleted)", "[Reserved]", "Deleted.", "Reserved:"] {
+        let draft = us("1. A lamp.\n3. $body\n4. A lamp of claim 3.")
+        assert draft.listing_marker && draft.claims.len() == 2 && !draft.first_claim.contains(3)
+        let warnings = diagnostics(draft)
+        assert warnings.len() == 1 && warnings[0].code == .Some("missing-claim")
+    }
+    for body in ["Deleted records are archived.", "Reserved memory blocks are cleared.",
+        "(Reservoir) An insulated tank.", "(Previously canceled) A replacement lamp."] {
+        let draft = us("1. $body\n2. A lamp of claim 1.")
+        assert draft.claims.len() == 2 && diagnostics(draft).is_empty()
+    }
 }
 
 test "a dotted canceled range creates neither a heading nor a link" {

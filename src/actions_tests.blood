@@ -143,6 +143,9 @@ test "a Quick Fix is absent for grouped, status, duplicate, ambiguous and unsuit
         "1. A lamp.\n2. A lamp of claims 1–9.", "1. A lamp.\n2. A lamp of claim 1 or 9.",
         "1. A lamp.\n1. A lamp.\n2. A lamp of claim 9.", "1. A lamp.\n2. A lamp of claim 2.",
         "1. A lamp.\nClaims 3, 4 (canceled)\n5. A lamp of claim 9.", "1. A lamp of claim 9.\n2. A shade.",
+        "1. A lamp.\n2. (canceled without prejudice)\n3. A shade of claim 2.",
+        "1. A lamp.\n2. (Withdrawn, Currently Amended) A shade.\n3. A lamp of claim 9.",
+        "1. A lamp.\n2. [Reserved]\n3. A lamp of claim 9.",
         "1. A lamp of any preceding claim.\n2. A lamp of claim 9."]
     for text in drafts {
         editor.open(uri, US_LANGUAGE, text)?

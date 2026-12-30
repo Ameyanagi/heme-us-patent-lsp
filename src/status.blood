@@ -7,10 +7,21 @@ priv struct Status { end: u64, empty: bool }
 
 priv fn withdrawn_amended(label: str) -> bool {
     if !label.starts_with("withdrawn") { return false }
-    let dash = spaces(label, "withdrawn".len())
-    if !label.matches_at(dash, "-") && !label.matches_at(dash, "–") && !label.matches_at(dash, "—") { return false }
-    let after = spaces(label, dash + std.text.scalar_len(label.byte(dash)))
+    let sep = spaces(label, "withdrawn".len())
+    if !label.matches_at(sep, "-") && !label.matches_at(sep, "–") && !label.matches_at(sep, "—") &&
+        !label.matches_at(sep, ",") && !label.matches_at(sep, ";") { return false }
+    let after = spaces(label, sep + std.text.scalar_len(label.byte(sep)))
     label[after..] == "currently amended" || label[after..] == "previously presented"
+}
+
+// Only a whole row with one of these labels can remove a heading.
+priv fn empty_label(label: str) -> bool {
+    match label {
+        "canceled" | "cancelled" | "not entered" | "canceled herewith" | "cancelled herewith" |
+        "canceled without prejudice" | "cancelled without prejudice" | "previously canceled" |
+        "previously cancelled" | "deleted" | "reserved" => true,
+        _ => false,
+    }
 }
 
 priv fn status(s: str, at: u64) -> Option<Status> {
@@ -22,19 +33,44 @@ priv fn status(s: str, at: u64) -> Option<Status> {
     if end == limit { return .None }
     let raw: view str = s[at + 1..end].trim_view()
     let label = std.text.ascii_lower_str(raw.to_owned())
-    let empty = match label {
-        "canceled" | "cancelled" | "not entered" | "canceled herewith" | "cancelled herewith" => true,
-        "original" | "currently amended" | "previously presented" | "withdrawn" | "new" => false,
-        _ => if withdrawn_amended(label) { false } else { return .None },
+    let empty = empty_label(label)
+    if !empty {
+        match label {
+            "original" | "currently amended" | "previously presented" | "withdrawn" | "new" => (),
+            _ => if !withdrawn_amended(label) { return .None },
+        }
     }
     .Some(Status { end: end + 1, empty })
 }
 
 priv fn bare_status(s: str, at: u64) -> bool {
-    for word in ["canceled", "cancelled", "not entered"] {
+    for word in ["canceled", "cancelled", "not entered", "previously canceled", "previously cancelled", "deleted", "reserved"] {
         if !folded_at(s, at, word) { continue }
         let end = at + word.len()
-        return end == s.len() || s.matches_at(end, ".") || s.matches_at(end, ":") || is_space(s, end)
+        if end == s.len() || s.matches_at(end, ".") || s.matches_at(end, ":") { return true }
+        // "Reserved memory" and "Deleted entries" can begin ordinary prose.
+        return word != "reserved" && word != "deleted" && is_space(s, end)
+    }
+    false
+}
+
+// An unfamiliar leading label can still indicate an amendment. Suppress
+// edits conservatively, without hiding the heading or matching substrings
+// such as "reserv" in "(reservoir)".
+priv fn status_hint(s: str) -> bool {
+    let close = if s.starts_with("(") { ')' } else if s.starts_with("[") { ']' } else { return false }
+    let end = std.text.find_byte_in(s, 1, std.num.min(s.len(), 97), close)
+    let at: u64 = 1
+    while at < end {
+        if !std.text.is_ascii_alpha(s.byte(at)) { at += 1; continue }
+        let start = at
+        while at < end && std.text.is_ascii_alpha(s.byte(at)) { at += 1 }
+        let word: view str = s[start..at]
+        for marker in ["cancel", "canceled", "cancelled", "withdrawn", "deleted", "reserved", "amendment",
+            "amended", "presented"] {
+            if std.text.eq_ignore_ascii_case(word, marker) { return true }
+        }
+        if folded_at(s, start, "not entered") { return true }
     }
     false
 }
@@ -68,13 +104,9 @@ priv fn status_row(s: str) -> bool {
         if !tag.empty { return false }
         rest = spaces(s, tag.end)
     } else {
-        if !bare_status(s, at) || s.len() - at > 24 { return false }
+        if !bare_status(s, at) || s.len() - at > 40 { return false }
         let end = if s.ends_with(".") || s.ends_with(":") { s.len() - 1 } else { s.len() }
-        let label = std.text.ascii_lower_str(s[at..end].trim_end_view().to_owned())
-        return match label {
-            "canceled" | "cancelled" | "not entered" | "canceled herewith" | "cancelled herewith" => true,
-            _ => false,
-        }
+        return empty_label(std.text.ascii_lower_str(s[at..end].trim_end_view().to_owned()))
     }
     rest == s.len() || (rest + 1 == s.len() && (s.matches_at(rest, ".") || s.matches_at(rest, ":")))
 }

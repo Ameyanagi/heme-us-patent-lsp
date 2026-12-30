@@ -165,3 +165,15 @@ test "changing a wrapped attribution updates the following line and retains late
         assert draft.links.len() == 1 && draft.links[0].owner == 3
     }
 }
+
+test "adding and removing a status label changes repair eligibility without retaining old targets" {
+    let normal = "1. A lamp.\n2. A shade.\n3. A lamp of claim 9."
+    assert choices(normal.clone()).len() == 2
+    for label in ["(withdrawn, currently amended) A shade.", "[Previously presented with changes] A shade.",
+        "(withdrawn; previously presented) A shade."] {
+        let marked = normal.replace("A shade.", label)
+        compare_change(normal, marked, true)
+        assert choices(marked.clone()).is_empty()
+    }
+    compare_change(normal, normal.replace("A shade.", "(canceled without prejudice)"), false)
+}
