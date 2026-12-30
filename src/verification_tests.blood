@@ -1,0 +1,263 @@
+namespace uspatentls
+
+@derive(std.Json)
+priv struct RebuildSnapshot {
+    diagnostics: Vec<heme.Diagnostic>
+    hover_claim: Option<heme.HoverResult>
+    hover_measure: Option<heme.HoverResult>
+    def_claim: Option<heme.GotoResult>
+    def_measure: Option<heme.GotoResult>
+    refs_claim: Option<Vec<heme.Location>>
+    outline: Option<Vec<heme.DocumentSymbol>>
+    highlights_claim: Option<Vec<heme.DocumentHighlight>>
+    highlights_measure: Option<Vec<heme.DocumentHighlight>>
+    folds: Option<Vec<heme.FoldingRange>>
+    selections: Option<Vec<heme.SelectionRange>>
+    hierarchy: Option<Vec<heme.HierarchyItem>>
+    incoming: Option<Vec<heme.IncomingCall>>
+    outgoing: Option<Vec<heme.OutgoingCall>>
+    hints: Option<Vec<heme.InlayHint>>
+}
+
+priv fn capture_snapshot(mut editor: heme.TestClient<Session>, uri: str,
+    claim_pos: heme.Position, measure_pos: heme.Position, heading_pos: heme.Position)
+    -> RebuildSnapshot from {} fails { heme.TestError, std.NotFound } {
+    let diagnostics = if editor.diagnostics(uri) is .Some(report) { report.diagnostics.clone() } else { [] }
+    let doc = editor.workspace().documents.get(uri).get()?
+    let whole = doc.range(0, doc.text().len()).get()?
+    let hierarchy = editor.prepare_call_hierarchy(uri, heading_pos)?
+    let incoming: Option<Vec<heme.IncomingCall>> = .None
+    let outgoing: Option<Vec<heme.OutgoingCall>> = .None
+    if hierarchy is .Some(items) && !items.is_empty() {
+        incoming = editor.incoming_calls(items[0])?
+        outgoing = editor.outgoing_calls(items[0])?
+    }
+    RebuildSnapshot {
+        diagnostics
+        hover_claim: editor.hover(uri, claim_pos)?
+        hover_measure: editor.hover(uri, measure_pos)?
+        def_claim: editor.definition(uri, claim_pos)?
+        def_measure: editor.definition(uri, measure_pos)?
+        refs_claim: editor.references(uri, position: heading_pos, include_declaration: true)?
+        outline: editor.symbols(uri)?
+        highlights_claim: editor.document_highlight(uri, claim_pos)?
+        highlights_measure: editor.document_highlight(uri, measure_pos)?
+        folds: editor.folding_range(uri)?
+        selections: editor.selection_range(uri, [claim_pos, measure_pos])?
+        hierarchy
+        incoming
+        outgoing
+        hints: editor.inlay_hint(uri, whole)?
+    }
+}
+
+priv fn verify_rebuild_for(encoding: heme.Encoding) needs { std.test.Asserts } fails { heme.RegistrationError, heme.TestError, std.NotFound } {
+    let initial = "Detailed Description\r\n[0001] 💧 marks the inlet. The coating thickness is at least 10 µm and less than 30 µm,\r\n    preferably 12 to 25 µm inclusive.\r\nAlternative Example 2\r\nThe coating thickness is 18000 nm.\r\nWhat is claimed is:\r\n1. A “💡” lamp.\r\n2. A base of claim 1.\r\n3. A kit of claim 1 and claim 9."
+    let repaired = initial.replace("claim 9", "claim 2")
+    let extended = "$repaired\r\n4. A cover of claims 1–3."
+    let uri = "untitled:rebuild"
+    let live = heme.TestClient.with_options(move server()?,
+        move heme.TestOptions { profile: .Modern, encoding, prefer_markdown: true })?
+    live.open(uri, US_LANGUAGE, initial)?
+
+    // Edit 1: incremental single-digit claim reference repair.
+    let broken = live.find(uri, "claim 9")?
+    let nine = heme.Range {
+        start: heme.Position { line: broken.end.line, character: broken.end.character - 1 }
+        end: broken.end
+    }
+    live.change(uri, move [heme.TextEdit { range: nine, new_text: "2" }])?
+    // Direct assertions so a shared bug cannot pass by matching itself.
+    assert live.diagnostics(uri).get()?.diagnostics.is_empty()
+    let claim_pos = nine.start
+    let measure_pos = live.find(uri, "18000 nm")?.start
+    let heading_pos = heme.Position { line: 7, character: 0 }
+    let clean1 = heme.TestClient.with_options(move server()?,
+        move heme.TestOptions { profile: .Modern, encoding, prefer_markdown: true })?
+    live.check_rebuild(move clean1, uri, repaired, |mut editor, path| {
+        capture_snapshot(mut editor, path, claim_pos, measure_pos, heading_pos)?
+    })?
+    let whole1 = live.workspace().documents.get(uri).get()?.range(0, repaired.len()).get()?
+    assert live.inlay_hint(uri, whole1)?.get()?.len() == 1
+
+    // Edit 2: append a new dependent claim at the end of the draft.
+    let end_pos = whole1.end
+    live.change(uri, move [heme.TextEdit {
+        range: heme.Range { start: end_pos, end: end_pos }
+        new_text: "\r\n4. A cover of claims 1–3."
+    }])?
+    let clean2 = heme.TestClient.with_options(move server()?,
+        move heme.TestOptions { profile: .Modern, encoding, prefer_markdown: true })?
+    live.check_rebuild(move clean2, uri, extended, |mut editor, path| {
+        capture_snapshot(mut editor, path, claim_pos, measure_pos, heading_pos)?
+    })?
+    let items = live.prepare_call_hierarchy(uri, heading_pos)?.get()?
+    assert callers(live.incoming_calls(items[0])?.get()?) == ["Claim 3", "Claim 4"]
+    live.shutdown()?
+}
+
+test "incremental edits match a clean open across all features and encodings" {
+    for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+        verify_rebuild_for(encoding)?
+    }
+}
+
+test "capability matrix agrees across every profile and position encoding" {
+    let draft = "Detailed Description\r\nThe coating thickness is at least 10 µm and less than 30 µm.\r\nExample 1\r\nThe coating thickness is 18000 nm.\r\nWhat is claimed is:\r\n1. A “💡” lamp.\r\n2. A base of claim 1.\r\n3. A kit of claim 9."
+    let matrix = heme_verify.Matrix.new()
+    matrix.expect_each("push diagnostics only")
+    matrix.expect_each("core capabilities")
+    matrix.expect_each("definition resolves heading")
+    matrix.expect_each("hover content kind")
+    matrix.expect_each("inlay hint conversion")
+    matrix.expect_each("structure features")
+    matrix.expect(.Reachable, "modern location links")
+    matrix.expect(.Reachable, "fallback plain locations")
+    matrix.expect(.Reachable, "modern annotated quick fix")
+    matrix.expect(.Reachable, "standard plain quick fix")
+    matrix.expect(.Reachable, "minimal omits quick fix")
+    matrix.expect(.Reachable, "markdown hover")
+    matrix.expect(.Reachable, "plaintext hover")
+    matrix.expect(.Reachable, "utf8 multibyte column")
+
+    for profile in [heme.TestProfile.Minimal, heme.TestProfile.Standard, heme.TestProfile.Modern] {
+        for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+            let prefer_markdown = profile == .Modern
+            let c = heme.TestClient.with_options(move server()?,
+                move heme.TestOptions { profile, encoding, prefer_markdown })?
+            let caps = c.capabilities()
+            let has_actions = caps.code_actions.is_some()
+            assert matrix.always("push diagnostics only", caps.pull.is_none())
+            assert matrix.always("core capabilities",
+                caps.document_highlight == .Some(true) && caps.folding_range == .Some(true) &&
+                caps.selection_range == .Some(true) && caps.call_hierarchy == .Some(true) &&
+                caps.inlay_hint.is_some())
+            let uri = "untitled:matrix"
+            c.open(uri, US_LANGUAGE, draft)?
+            let missing = c.diagnostics(uri).get()?.diagnostics[0].range
+            let doc = c.workspace().documents.get(uri).get()?
+            let whole = doc.range(0, doc.text().len()).get()?
+            let lamp_end = c.find(uri, "lamp")?.start
+            if encoding == .Utf8 && lamp_end.character > 12 { matrix.reachable("utf8 multibyte column") }
+
+            let ref_pos = c.find(uri, "claim 1")?.end
+            let def = c.definition(uri, ref_pos)?.get()?
+            if profile == .Modern {
+                assert def is .Links(links) && links.len() == 1 && links[0].target_selection_range.start.line == 5
+                matrix.reachable("modern location links")
+            } else {
+                assert def is .Locations(locs) && locs.len() == 1 && locs[0].range.start.line == 5
+                matrix.reachable("fallback plain locations")
+            }
+            assert matrix.always("definition resolves heading", def.locations()[0].range.start.line == 5)
+
+            let hovered = c.hover(uri, ref_pos)?.get()?
+            if prefer_markdown {
+                assert matrix.always("hover content kind",
+                    hovered.contents.kind == "markdown" && hovered.contents.value.contains("**Claim 1**"))
+                matrix.reachable("markdown hover")
+            } else {
+                assert matrix.always("hover content kind",
+                    hovered.contents.kind == "plaintext" && hovered.contents.value.starts_with("Claim 1 ·"))
+                matrix.reachable("plaintext hover")
+            }
+
+            let hints = c.inlay_hint(uri, whole)?.get()?
+            assert matrix.always("inlay hint conversion", hints.len() == 1 && hint_text(hints[0]) == "= 18 µm")
+
+            let folds = c.folding_range(uri)?.get()?
+            let marks = c.document_highlight(uri, ref_pos)?.get()?
+            let grown = c.selection_range(uri, [ref_pos])?.get()?
+            let items = c.prepare_call_hierarchy(uri, ref_pos)?.get()?
+            let callers_list = c.incoming_calls(items[0])?.get()?
+            assert matrix.always("structure features",
+                folds.len() == 3 && marks.len() == 2 && grown.len() == 1 &&
+                items.len() == 1 && callers_list.len() == 1)
+
+            if profile == .Minimal {
+                assert !has_actions
+                matrix.reachable("minimal omits quick fix")
+            } else {
+                let choices = c.code_actions(uri, missing)?.get()?
+                assert choices.len() == 2 && !choices[0].edit.needs_confirmation()
+                if profile == .Modern {
+                    assert choices[0].edit.changes[0].annotated.len() == 1
+                    matrix.reachable("modern annotated quick fix")
+                } else {
+                    assert choices[0].edit.is_text_only() && choices[0].edit.changes[0].edits.len() == 1
+                    matrix.reachable("standard plain quick fix")
+                }
+            }
+            c.shutdown()?
+            matrix.case_checked()
+        }
+    }
+    let report = matrix.finish("US Patent Matrix", 9)
+    assert report.cases == 9
+}
+
+priv const SCENARIO_URI: str = "file:///draft.uspat"
+priv const SCENARIO_JPPAT: str = "file:///draft.jppat"
+priv const SCENARIO_BROKEN: str = "Detailed Description\nThe coating thickness is 10–30 µm.\nExample 1\nThe coating thickness is 18000 nm.\nClaims\n1. A plate.\n2. A plate of claim 9."
+priv const SCENARIO_FIXED: str = "Detailed Description\nThe coating thickness is 10–30 µm.\nExample 1\nThe coating thickness is 18000 nm.\nClaims\n1. A plate.\n2. A plate of claim 1."
+priv const SCENARIO_SAME_UNIT: str = "Detailed Description\nThe coating thickness is 10–30 µm.\nExample 1\nThe coating thickness is 18 µm.\nClaims\n1. A plate.\n2. A plate of claim 1."
+
+priv fn observe_draft(mut steps: heme_verify.Trace<heme.TestClient<Session>>) -> str {
+    let .Ok(s) = try server() else { return "" }
+    let .Ok(c) = try heme.TestClient.with_options(move s,
+        move heme.TestOptions { profile: .Modern, prefer_markdown: true }) else { return "" }
+    if !steps.run(mut c) { return "" }
+    let jp_leaked = (try c.symbols(SCENARIO_JPPAT)) is .Ok(.Some(_)) ||
+        (try c.inlay_hint(SCENARIO_JPPAT, heme.Range {
+            start: heme.Position { line: 0, character: 0 }
+            end: heme.Position { line: 0, character: 0 }
+        })) is .Ok(.Some(_))
+    let jp = if jp_leaked { "jp:leak" } else { "jp:excluded" }
+    let .Some(doc) = c.workspace().documents.get(SCENARIO_URI) else { return "closed|$jp" }
+    let .Some(whole) = doc.range(0, doc.text().len()) else { return "" }
+    let broken_pos = heme.Position { line: 6, character: 20 }
+    let fixes = match try c.code_actions(SCENARIO_URI, heme.Range { start: broken_pos, end: broken_pos }) {
+        .Ok(.Some(list)) => list.len(),
+        _ => 99u64,
+    }
+    let hints = match try c.inlay_hint(SCENARIO_URI, whole) {
+        .Ok(.Some(list)) => list.len(),
+        _ => 99u64,
+    }
+    let symbols = match try c.symbols(SCENARIO_URI) {
+        .Ok(.Some(list)) => list.len(),
+        _ => 99u64,
+    }
+    "open:f=$fixes,h=$hints,s=$symbols|$jp"
+}
+
+test "scenario verifies edit, undo, close, reopen and jppat exclusion" {
+    let plan = heme_verify.Scenario.new("closed|jp:excluded", observe_draft)
+    plan.step("closed|jp:excluded", "open broken", "open:f=1,h=1,s=4|jp:excluded", { mut c =>
+        (try c.open(SCENARIO_URI, US_LANGUAGE, SCENARIO_BROKEN)).is_ok()
+    })
+    plan.step("open:f=1,h=1,s=4|jp:excluded", "open conflicting jppat", "open:f=1,h=1,s=4|jp:excluded", { mut c =>
+        (try c.open(SCENARIO_JPPAT, US_LANGUAGE, SCENARIO_BROKEN)).is_ok()
+    })
+    plan.step("open:f=1,h=1,s=4|jp:excluded", "fix reference", "open:f=0,h=1,s=4|jp:excluded", { mut c =>
+        (try c.replace(SCENARIO_URI, SCENARIO_FIXED)).is_ok()
+    })
+    plan.step("open:f=0,h=1,s=4|jp:excluded", "undo fix", "open:f=1,h=1,s=4|jp:excluded", { mut c =>
+        (try c.replace(SCENARIO_URI, SCENARIO_BROKEN)).is_ok()
+    })
+    plan.step("open:f=0,h=1,s=4|jp:excluded", "normalize unit", "open:f=0,h=0,s=4|jp:excluded", { mut c =>
+        (try c.replace(SCENARIO_URI, SCENARIO_SAME_UNIT)).is_ok()
+    })
+    plan.step("open:f=0,h=0,s=4|jp:excluded", "close normalized", "closed|jp:excluded", { mut c =>
+        (try c.close(SCENARIO_URI)).is_ok()
+    })
+    plan.step("open:f=1,h=1,s=4|jp:excluded", "close broken", "closed|jp:excluded", { mut c =>
+        (try c.close(SCENARIO_URI)).is_ok()
+    })
+    plan.step("closed|jp:excluded", "reopen fixed", "open:f=0,h=1,s=4|jp:excluded", { mut c =>
+        (try c.open(SCENARIO_URI, US_LANGUAGE, SCENARIO_FIXED)).is_ok()
+    })
+
+    let report = plan.check("US Patent Lifecycle")
+    assert report.states == 4 && report.edges == 8
+}

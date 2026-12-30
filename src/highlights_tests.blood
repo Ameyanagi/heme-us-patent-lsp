@@ -1,0 +1,93 @@
+namespace uspatentls
+
+priv const MARKED: str = "What is claimed is:\r\n1. A “💡” lamp.\r\n2. The lamp of claim 1.\r\n3. A base.\r\n4. A kit of claims 1–3, wherein the lamp is lit.\r\n5. A kit of claim 2 or 1.\r\nClaims 6, 7 (canceled)\r\n8. A lamp of claim 7 and of claim 2 of U.S. Pat. No. 9,123,456."
+
+priv fn marked(items: Vec<heme.DocumentHighlight>, kind: heme.DocumentHighlightKind) -> Vec<heme.Range> {
+    let ranges: Vec<heme.Range> = []
+    for item in items { if item.kind == .Some(kind) { ranges.push(item.range) } }
+    ranges
+}
+
+test "a claim highlights its heading as a write and each citation or enclosing range as a read" {
+    for profile in [heme.TestProfile.Minimal, heme.TestProfile.Standard, heme.TestProfile.Modern] {
+        for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+            let c = heme.TestClient.with_options(move server()?, move heme.TestOptions { profile, encoding })?
+            let uri = "untitled:marks"
+            c.open(uri, US_LANGUAGE, MARKED)?
+            let interval = c.find(uri, "1–3")?
+            let citation = c.find(uri, "claim 2 or")?.start
+            citation.character += 6
+            let heading = heme.Position { line: 2, character: 0 }
+            for point in [heading, citation] {
+                let marks = c.document_highlight(uri, point)?.get()?
+                assert marks.len() == 3
+                let writes = marked(marks, .Write)
+                let reads = marked(marks, .Read)
+                assert writes.len() == 1 && writes[0].start == heading
+                // The range only implies Claim 2. The external one is excluded.
+                assert reads.len() == 2 && reads[0] == interval && reads[1].start == citation
+                assert c.references(uri, position: point, include_declaration: true)?.get()?.len() == marks.len()
+            }
+            // An endpoint selects its own digits. A caret may rest after them.
+            let last = c.document_highlight(uri, interval.end)?.get()?
+            assert marked(last, .Write).len() == 1 && marked(last, .Read) == [heme.Range {
+                start: heme.Position { line: 4, character: interval.end.character - 1 }, end: interval.end
+            }]
+            // A canceled row supplies no heading, but its citation still matches.
+            let missing = c.find(uri, "claim 7")?.end
+            let canceled = c.document_highlight(uri, missing)?.get()?
+            assert canceled.len() == 1 && canceled[0].kind == .Some(.Read) && canceled[0].range.end == missing
+            for outside in [c.find(uri, "lamp is lit")?.start, c.find(uri, "claim 2 of")?.end, c.find(uri, "6, 7")?.start] {
+                assert c.document_highlight(uri, outside)?.is_none()
+            }
+            c.shutdown()?
+        }
+    }
+}
+
+test "duplicate claim numbers highlight every possible heading" {
+    let c = heme.TestClient.new(move server()?)?
+    let uri = "untitled:twice"
+    let point = c.open_at(uri, US_LANGUAGE, "1. Alpha.\n1. Beta.\n2. A frame of claim |1.")?
+    let marks = c.document_highlight(uri, point)?.get()?
+    assert marked(marks, .Write).len() == 2 && marked(marks, .Read).len() == 1
+    c.shutdown()?
+}
+
+test "specification highlights distinguish defining ranges and listings from uses" {
+    for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+        let c = heme.TestClient.with_options(move server()?, move heme.TestOptions { encoding })?
+        let uri = "untitled:values"
+        for (text, literal, writes, reads) in [(COATINGS, "18000 nm", 1u64, 8u64),
+            (COATINGS, "even more preferably", 1u64, 8u64),
+            (MATERIALS, "For example", 5u64, 5u64), (MATERIALS, "copper", 1u64, 2u64)] {
+            c.open(uri, US_LANGUAGE, text)?
+            let point = c.find_nth(uri, literal, 0)?.start
+            let marks = c.document_highlight(uri, point)?.get()?
+            let places = c.references(uri, position: point, include_declaration: true)?.get()?
+            assert marks.len() == writes + reads && places.len() == writes + reads
+            assert marked(marks, .Write).len() == writes && marked(marks, .Read).len() == reads
+            for i in 0..places.len() {
+                assert marks[i].range == places[i].range
+                assert marks[i].kind == .Some(.Write) || marks[i].kind == .Some(.Read)
+            }
+            c.close(uri)?
+        }
+        c.shutdown()?
+    }
+}
+
+test "highlights never cross drafts and an excluded draft has none" {
+    let c = heme.TestClient.new(move server()?)?
+    let text = "1. A lamp.\n2. A lamp of claim 1."
+    let heading = heme.Position { line: 0, character: 0 }
+    c.open("untitled:a", US_LANGUAGE, text)?
+    c.open("untitled:b", US_LANGUAGE, "$text\n3. A lamp of claim 1.\n4. A lamp of claim 1.")?
+    assert c.document_highlight("untitled:a", heading)?.get()?.len() == 2
+    assert c.document_highlight("untitled:b", heading)?.get()?.len() == 4
+    c.close("untitled:a")?
+    assert c.document_highlight("untitled:a", heading)?.is_none()
+    c.open("file:///lamp.jppat", US_LANGUAGE, text)?
+    assert c.document_highlight("file:///lamp.jppat", heading)?.is_none()
+    c.shutdown()?
+}

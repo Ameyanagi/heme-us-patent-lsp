@@ -1,0 +1,152 @@
+namespace uspatentls
+
+priv const TREE: str = "What is claimed is:\r\n1. A “💡” lamp.\r\n2. The lamp of claim 1.\r\n3. A base.\r\n4. A kit of claims 1–3 or claim 1.\r\n5. A kit of claim 9.\r\nClaim 6 (canceled)\r\n7. A lamp of claims 6 and 2, not claim 3 of U.S. Pat. No. 9,123,456."
+
+priv fn callers(calls: Vec<heme.IncomingCall>) -> Vec<str> from {} {
+    let names: Vec<str> = []
+    for call in calls { names.push(call.caller.name.clone()) }
+    names
+}
+
+priv fn callees(calls: Vec<heme.OutgoingCall>) -> Vec<str> from {} {
+    let names: Vec<str> = []
+    for call in calls { names.push(call.callee.name.clone()) }
+    names
+}
+
+test "a claim's dependents and dependencies carry the exact citations in each encoding" {
+    for profile in [heme.TestProfile.Minimal, heme.TestProfile.Standard, heme.TestProfile.Modern] {
+        for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+            let c = heme.TestClient.with_options(move server()?, move heme.TestOptions { profile, encoding })?
+            let uri = "file:///tree.uspat"
+            c.open(uri, US_LANGUAGE, TREE)?
+            let interval = c.find(uri, "1–3")?
+            let first = heme.Position { line: 1, character: 0 }
+            let items = c.prepare_call_hierarchy(uri, first)?.get()?
+            assert items.len() == 1 && items[0].name == "Claim 1" && items[0].uri == uri
+            assert items[0].kind == .Module && items[0].detail == .Some("A “💡” lamp.")
+            assert items[0].selection_range.start == first && items[0].range.end.line == 1
+            let incoming = c.incoming_calls(items[0])?.get()?
+            assert callers(incoming) == ["Claim 2", "Claim 4"]
+            assert incoming[0].from_ranges.len() == 1 && incoming[0].from_ranges[0].start.line == 2
+            // Claim 4 cites Claim 1 as an endpoint and again on its own.
+            let sites = incoming[1].from_ranges
+            assert sites.len() == 2 && sites[0].start == interval.start
+            assert sites[1].end == c.find(uri, "or claim 1")?.end
+            assert c.outgoing_calls(items[0])?.get()?.is_empty()
+
+            // The caret can also start from a citation.
+            let second = c.prepare_call_hierarchy(uri, c.find(uri, "and 2")?.end)?.get()?
+            assert second.len() == 1 && second[0].name == "Claim 2"
+            let users = c.incoming_calls(second[0])?.get()?
+            assert callers(users) == ["Claim 4", "Claim 7"] && users[0].from_ranges == [interval]
+            let kit = c.outgoing_calls(incoming[1].caller)?.get()?
+            assert callees(kit) == ["Claim 1", "Claim 2", "Claim 3"]
+            assert kit[0].from_ranges == sites && kit[1].from_ranges == [interval]
+            assert kit[2].from_ranges.len() == 1 && kit[2].from_ranges[0].end == interval.end
+            // A canceled number and an external citation have no claim here.
+            assert callees(c.outgoing_calls(users[1].caller)?.get()?) == ["Claim 2"]
+
+            for quiet in [c.find(uri, "claim 9")?.end, c.find(uri, "claims 6")?.end, c.find(uri, "claim 3 of")?.end, c.find(uri, "lamp.")?.start] {
+                assert c.prepare_call_hierarchy(uri, quiet)?.is_none()
+            }
+            c.shutdown()?
+        }
+    }
+}
+
+test "duplicate numbers keep separate headings and attribute citations by position" {
+    let c = heme.TestClient.new(move server()?)?
+    let uri = "untitled:twice"
+    let point = c.open_at(uri, US_LANGUAGE, "1. A lamp.\n2. A base of claim 1.\n2. A lid.\n3. A kit of claim |2.")?
+    let both = c.prepare_call_hierarchy(uri, point)?.get()?
+    assert both.len() == 2 && both[0].selection_range.start.line == 1 && both[1].selection_range.start.line == 2
+    assert callees(c.outgoing_calls(both[0])?.get()?) == ["Claim 1"]
+    assert c.outgoing_calls(both[1])?.get()?.is_empty()
+    for item in both { assert callers(c.incoming_calls(item)?.get()?) == ["Claim 3"] }
+    let heading = c.prepare_call_hierarchy(uri, both[1].selection_range.start)?.get()?
+    assert heading.len() == 1 && heading[0].selection_range == both[1].selection_range
+    // Both headings reached from the citing claim, each at the same digits.
+    let kit = c.prepare_call_hierarchy(uri, heme.Position { line: 3, character: 0 })?.get()?
+    let used = c.outgoing_calls(kit[0])?.get()?
+    assert used.len() == 2 && used[0].from_ranges == used[1].from_ranges && used[0].from_ranges[0].start == point
+    c.shutdown()?
+}
+
+test "wide, reversed and self-inclusive ranges list only claims with headings" {
+    let c = heme.TestClient.new(move server()?)?
+    let uri = "untitled:wide"
+    c.open(uri, US_LANGUAGE, "1. A lamp.\n2. A base.\n3. A kit of claims 1–999999.\n4. A kit of claims 2–1.\n5. A kit of claims 1 through\n   2.")?
+    let wide = c.prepare_call_hierarchy(uri, heme.Position { line: 2, character: 0 })?.get()?
+    assert callees(c.outgoing_calls(wide[0])?.get()?) == ["Claim 1", "Claim 2", "Claim 3", "Claim 4", "Claim 5"]
+    let reversed = c.prepare_call_hierarchy(uri, heme.Position { line: 3, character: 0 })?.get()?
+    let ends = c.outgoing_calls(reversed[0])?.get()?
+    assert callees(ends) == ["Claim 1", "Claim 2"] && ends[1].from_ranges[0].end.at_or_before(ends[0].from_ranges[0].start)
+    let wrapped = c.prepare_call_hierarchy(uri, heme.Position { line: 4, character: 0 })?.get()?
+    let parts = c.outgoing_calls(wrapped[0])?.get()?
+    assert parts.len() == 2 && parts[0].from_ranges[0].start.line == 4 && parts[1].from_ranges[0].start.line == 5
+    c.shutdown()?
+}
+
+test "an item stays within its own open draft" {
+    let c = heme.TestClient.new(move server()?)?
+    let text = "1. A lamp.\n2. A lamp of claim 1."
+    let first = heme.Position { line: 0, character: 0 }
+    c.open("untitled:a", US_LANGUAGE, text)?
+    c.open("untitled:b", US_LANGUAGE, "$text\n3. A lamp of claims 1 and 2.")?
+    let a = c.prepare_call_hierarchy("untitled:a", first)?.get()?
+    let b = c.prepare_call_hierarchy("untitled:b", first)?.get()?
+    assert callers(c.incoming_calls(a[0])?.get()?) == ["Claim 2"]
+    let others = c.incoming_calls(b[0])?.get()?
+    assert callers(others) == ["Claim 2", "Claim 3"]
+    for call in others { assert call.caller.uri == "untitled:b" }
+    // Closing one draft leaves the other alone. Reopening validates again.
+    c.close("untitled:a")?
+    assert c.incoming_calls(a[0])?.is_none() && c.outgoing_calls(a[0])?.is_none()
+    assert c.incoming_calls(b[0])?.get()?.len() == 2
+    c.open("untitled:a", US_LANGUAGE, "1. A tray.")?
+    assert c.incoming_calls(a[0])?.get()?.is_empty()
+    c.open("file:///lamp.jppat", US_LANGUAGE, text)?
+    assert c.prepare_call_hierarchy("file:///lamp.jppat", first)?.is_none()
+    let excluded = a[0].clone()
+    excluded.uri = "file:///lamp.jppat"
+    assert c.incoming_calls(excluded)?.is_none() && c.outgoing_calls(excluded)?.is_none()
+    c.shutdown()?
+}
+
+test "edited, moved, renumbered and altered items return nothing instead of another claim" {
+    let c = heme.TestClient.new(move server()?)?
+    let uri = "untitled:stale"
+    let text = "1. A lamp.\n2. A lamp of claim 1.\n3. A lamp of claim 2."
+    c.open(uri, US_LANGUAGE, text)?
+    let item = c.prepare_call_hierarchy(uri, heme.Position { line: 1, character: 0 })?.get()?[0]
+    assert callers(c.incoming_calls(item)?.get()?) == ["Claim 3"]
+    for changed in ["1. A lamp.\n3. A lamp of claim 2.\n2. A lamp of claim 1.", text.replace("2. A lamp", "4. A lamp"),
+        text.replace("2. A lamp", "(2) A lamp"), text.replace("1. A lamp.\n", "Abstract\n")] {
+        c.replace(uri, changed)?
+        assert c.incoming_calls(item)?.is_none() && c.outgoing_calls(item)?.is_none()
+    }
+    // An edit elsewhere leaves the heading in place. The answer is current.
+    c.replace(uri, "$text\n4. A lamp of claims 1–3.")?
+    assert callers(c.incoming_calls(item)?.get()?) == ["Claim 3", "Claim 4"]
+    let altered = item.clone()
+    altered.set_data(ClaimKey { claim: 1 })
+    assert c.incoming_calls(altered)?.is_none()
+    altered.set_data("Claim 2")
+    assert c.incoming_calls(altered)?.is_none() && c.outgoing_calls(altered)?.is_none()
+    let bare = c.workspace().documents.get(uri).get()?.hierarchy_item("Claim 2", .Module, item.range, item.selection_range)
+    assert c.incoming_calls(bare)?.is_none()
+    // Heme rejects coordinates that no longer exist before the lookup.
+    for shorter in ["1. A", "1. A lamp.\n\n2. A lamp of claim 1."] {
+        c.replace(uri, shorter)?
+        assert (try c.incoming_calls(item)).is_err() && (try c.outgoing_calls(item)).is_err()
+    }
+    c.shutdown()?
+}
+
+test "a claim whose ranges multiply past the limit reports an error, not a partial list" {
+    let doc = snapshot("1. A lamp.\n2. A base.\n3. A kit of claims 1–2, claims 1–2 and claim 1.", .Utf16, 1)
+    let draft = parse(doc)
+    assert cited_claims(doc, draft, 2, 5) is .Value(calls) && callees(calls) == ["Claim 1", "Claim 2"]
+    assert cited_claims(doc, draft, 2, 4) is .Error { code, .. } && code == heme.REQUEST_FAILED
+}

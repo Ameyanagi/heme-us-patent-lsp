@@ -12,14 +12,14 @@ priv fn published(messages: Vec<std.bytes.Bytes>) -> Vec<heme.Diagnostic> fails 
     std.json.Cursor.new(messages[0]).field("params")?.field("diagnostics")?.decode<Vec<heme.Diagnostic>>()?
 }
 
-// The server answers with a plain list, also for a single target.
-priv fn definition_sites(answer: Option<heme.GotoResult>) -> Option<Vec<heme.Location>> from {} {
-    let .Some(.Locations(found)) = answer else { return .None }
-    .Some(found.clone())
+// Extract target locations regardless of whether the editor negotiated LocationLink.
+priv fn definition_sites(move answer: Option<heme.GotoResult>) -> Option<Vec<heme.Location>> from {} {
+    let .Some(found) = move answer else { return .None }
+    .Some(found.locations())
 }
 
 test "incremental repair updates diagnostics and every query, stale edits do nothing" {
-    let app = server()
+    let app = server()?
     let init = app.handle(INIT)?
     let caps = std.json.Cursor.new(init[0]).field("result")?.field("capabilities")?
     assert caps.field("textDocumentSync")?.field("change")?.as_i64()? == 2
@@ -59,7 +59,7 @@ test "incremental repair updates diagnostics and every query, stale edits do not
 }
 
 test "discard invalidated indices, clear warnings on close and start over on reopen" {
-    let app = server()
+    let app = server()?
     let _ = app.handle(INIT)?
     let _ = app.handle(READY)?
     let _ = app.handle(OPEN)?
@@ -79,7 +79,7 @@ test "discard invalidated indices, clear warnings on close and start over on reo
 }
 
 test "other drafts and unrelated language IDs cannot satisfy a missing link" {
-    let app = server()
+    let app = server()?
     let _ = app.handle(INIT)?
     let _ = app.handle(READY)?
     let other = OPEN.replace("lamp.uspat", "other.uspat").replace(r#"1. A shade.\r\n2. 💡 of claim 9."#, "9. Another draft.")
@@ -123,7 +123,7 @@ test "a containing token takes priority over the preceding end boundary" {
 }
 
 test "an incremental line break moves the diagnostic without creating another claim" {
-    let app = server()
+    let app = server()?
     let _ = app.handle(INIT)?
     let _ = app.handle(READY)?
     let _ = app.handle(OPEN)?
@@ -142,7 +142,7 @@ test "an incremental line break moves the diagnostic without creating another cl
 }
 
 test "duplicate claim warnings point to the earlier heading when supported" {
-    let s = server()
+    let s = server()?
     let init = INIT.replace(r#""documentSymbol":"#, r#""publishDiagnostics":{"relatedInformation":true},"documentSymbol":"#)
     let _ = s.handle(init)?
     let _ = s.handle(READY)?
@@ -156,7 +156,7 @@ test "duplicate claim warnings point to the earlier heading when supported" {
 }
 
 test "editing only the words after a number updates endpoint navigation and clears a missing interior claim" {
-    let app = server()
+    let app = server()?
     let _ = app.handle(INIT)?
     let _ = app.handle(READY)?
     let request = OPEN.replace("2. 💡 of claim 9.", r#"3. A lens.\n4. A lamp of claims 1 to 3 mm."#)
@@ -185,7 +185,7 @@ test "editing only the words after a number updates endpoint navigation and clea
 }
 
 test "a hover omits only the missing message that is already published at the caret" {
-    let app = server()
+    let app = server()?
     let _ = app.handle(INIT)?
     let _ = app.handle(READY)?
     let warnings = published(app.handle(OPEN)?)?
@@ -211,7 +211,7 @@ test "a hover omits only the missing message that is already published at the ca
 }
 
 test "a missing hover remains available beyond the diagnostic limit" {
-    let app = server()
+    let app = server()?
     let _ = app.handle(INIT)?
     let _ = app.handle(READY)?
     let more = r#"\n   claim 9."#.repeat(100)
@@ -221,4 +221,131 @@ test "a missing hover remains available beyond the diagnostic limit" {
     let reply = app.handle(last)?
     let message = std.json.Cursor.new(reply[0]).field("result")?.field("contents")?.field("value")?.as_str()?
     assert message == "Claim 9 has no heading in this draft."
+}
+
+test "the server registers every feature without a static mistake" {
+    for (profile, label, kinds) in [(heme.TestProfile.Minimal, false, false), (heme.TestProfile.Standard, true, true),
+        (heme.TestProfile.Modern, true, true)] {
+        let c = heme.TestClient.with_options(move server()?, move heme.TestOptions { profile })?
+        let caps = c.capabilities()
+        assert caps.symbols is .Some(symbols) && symbols.label == if label { .Some("US Patent Draft") } else { .None }
+        assert caps.code_actions.is_some() == kinds
+        assert caps.document_highlight == .Some(true) && caps.folding_range == .Some(true)
+        assert caps.selection_range == .Some(true) && caps.call_hierarchy == .Some(true)
+        assert caps.inlay_hint is .Some(inlay) && inlay.resolve_provider.is_none()
+        // VS Code would show a pulled warning beside the published one.
+        assert caps.pull.is_none()
+        c.shutdown()?
+    }
+}
+
+test "definition returns LocationLinks on Modern and falls back to Locations on Minimal and Standard" {
+    let text = "${MATERIALS}\r\n${COATINGS}"
+    for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+        let uri = "untitled:links"
+        let modern = heme.TestClient.with_options(move server()?, move heme.TestOptions { profile: .Modern, encoding })?
+        modern.open(uri, US_LANGUAGE, text)?
+        let claim_ref = modern.find(uri, "claim 1")?
+        let digit_origin = heme.Range {
+            start: heme.Position { line: claim_ref.end.line, character: claim_ref.end.character - 1 }
+            end: claim_ref.end
+        }
+        let claim_hit = modern.definition(uri, digit_origin.start)?.get()?
+        assert claim_hit is .Links(links) && links.len() == 1 &&
+            links[0].origin_selection_range == .Some(digit_origin) &&
+            links[0].target_uri == uri &&
+            links[0].target_range.contains_range(links[0].target_selection_range) &&
+            links[0].target_range != links[0].target_selection_range
+        let sample = modern.find(uri, "18000 nm")?
+        let base_value = modern.find(uri, "at least 10 µm and less than 30 µm")?
+        let base_clause = modern.find(uri, "The coating thickness is at least 10 µm and less than 30 µm")?
+        let measure_hit = modern.definition(uri, sample.start)?.get()?
+        assert measure_hit is .Links(links) && links.len() == 1 &&
+            links[0].origin_selection_range == .Some(sample) &&
+            links[0].target_range == base_clause &&
+            links[0].target_selection_range == base_value
+        let copper = modern.find_nth(uri, "copper", 0)?
+        let material_hit = modern.definition(uri, copper.start)?.get()?
+        let .Links(mat_links) = material_hit else { assert false; return }
+        assert mat_links.len() == 2 &&
+            mat_links[0].origin_selection_range == .Some(copper) &&
+            mat_links[0].target_range.contains_range(mat_links[0].target_selection_range) &&
+            mat_links[0].target_range != mat_links[0].target_selection_range
+        let back = modern.definition(uri, mat_links[0].target_selection_range.start)?.get()?
+        let listing = modern.find(uri, "For example, the plate material may be copper, aluminum, stainless steel, brass, or titanium")?
+        assert back is .Links(items) && items.len() == 1 &&
+            items[0].origin_selection_range == .Some(mat_links[0].target_selection_range) &&
+            items[0].target_range == listing &&
+            items[0].target_selection_range == copper
+        modern.shutdown()?
+
+        for profile in [heme.TestProfile.Minimal, heme.TestProfile.Standard] {
+            let plain = heme.TestClient.with_options(move server()?, move heme.TestOptions { profile, encoding })?
+            plain.open(uri, US_LANGUAGE, text)?
+            let claim_plain = plain.definition(uri, digit_origin.start)?.get()?
+            assert claim_plain is .Locations(locs) && locs.len() == 1 && locs[0].uri == uri
+            let measure_plain = plain.definition(uri, sample.start)?.get()?
+            assert measure_plain is .Locations(locs) && locs.len() == 1 && locs[0].range == base_value
+            let material_plain = plain.definition(uri, copper.start)?.get()?
+            assert material_plain is .Locations(locs) && locs.len() == 2
+            plain.shutdown()?
+        }
+    }
+}
+
+test "markdown hover formats headings and escapes untrusted draft text without breaking punctuation" {
+    assert escape_markdown("A lens.") == "A lens."
+    assert escape_markdown("1.5 mm") == "1.5 mm"
+    assert escape_markdown("1. item\n- bullet\n+ plus\n=== ") == "1\\. item\n\\- bullet\n\\+ plus\n\\=== "
+    assert escape_markdown("A *bold* _em_ `code` [link](u) ![i](x) <tag> &amp; | col | ~del~ #8 \\z") ==
+        "A \\*bold\\* \\_em\\_ \\`code\\` \\[link\\](u) !\\[i\\](x) &lt;tag&gt; &amp;amp; \\| col \\| \\~del\\~ \\#8 \\\\z"
+    assert escape_markdown("Claim 1: A 1.5 mm lens.") == "Claim 1: A 1.5 mm lens."
+    assert escape_markdown("https://a.com/foo_bar") == "https&#58;//a.com/foo\\_bar"
+    assert escape_markdown("http://a.com/?a=1&b=2") == "http&#58;//a.com/?a=1&amp;b=2"
+    assert escape_markdown("www.example.com/a_b and WWW.Example.com") == "www&#46;example.com/a\\_b and WWW&#46;Example.com"
+    assert escape_markdown("user@example.com") == "user&#64;example.com"
+
+    let uri = "untitled:md"
+    let draft = "Detailed Description\nFor example, the plate material may be copper or brass.\nThe coating thickness is 10–30 µm.\nExample 1\nThe plate material is copper. The coating thickness is 18000 nm.\nClaims\n1. A *lamp* with [a](https://example) <script> & _tag_ `x` | y | ~z~ #8.\n2. The lamp of claim 1."
+    let md_client = heme.TestClient.with_options(move server()?,
+        move heme.TestOptions { profile: .Modern, prefer_markdown: true })?
+    md_client.open(uri, US_LANGUAGE, draft)?
+    let claim_pos = md_client.find(uri, "claim 1")?.end
+    let claim_hover = md_client.hover(uri, claim_pos)?.get()?
+    assert claim_hover.contents.kind == "markdown"
+    assert claim_hover.contents.value.starts_with("**Claim 1** · line 7 · 1 reference\n\n")
+    assert claim_hover.contents.value.contains("\\*lamp\\*")
+    assert claim_hover.contents.value.contains("\\[a\\](https&#58;//example)")
+    assert claim_hover.contents.value.contains("&lt;script&gt;")
+    assert claim_hover.contents.value.contains("&amp;")
+    assert claim_hover.contents.value.contains("\\_tag\\_")
+    assert claim_hover.contents.value.contains("\\`x\\`")
+    assert claim_hover.contents.value.contains("\\| y \\|")
+    assert claim_hover.contents.value.contains("\\~z\\~")
+    assert claim_hover.contents.value.contains("\\#8.")
+    let measure_hover = md_client.hover(uri, md_client.find(uri, "18000 nm")?.start)?.get()?
+    assert measure_hover.contents.kind == "markdown"
+    assert measure_hover.contents.value.starts_with("**coating thickness** · Example 1 · line 5\n\n18000 nm")
+    assert measure_hover.contents.value.contains("- **Base range** · 10–30 µm · 18 µm · inside range")
+    let choice_hover = md_client.hover(uri, md_client.find(uri, "For example")?.start)?.get()?
+    assert choice_hover.contents.kind == "markdown"
+    assert choice_hover.contents.value.starts_with("**plate material** · listed alternatives\n\n- **copper**")
+    md_client.shutdown()?
+
+    let plain_client = heme.TestClient.with_options(move server()?,
+        move heme.TestOptions { profile: .Standard, prefer_markdown: false })?
+    plain_client.open(uri, US_LANGUAGE, draft)?
+    let plain_hover = plain_client.hover(uri, claim_pos)?.get()?
+    assert plain_hover.contents.kind == "plaintext"
+    assert plain_hover.contents.value.contains("A *lamp* with [a](https://example) <script>")
+    plain_client.shutdown()?
+}
+
+test "registration rejects half of a claim hierarchy and an unusable outline label" {
+    let partial = heme.Handlers<Session> {
+        structure: heme.StructureHandlers<Session> { prepare_call_hierarchy: .Some(prepare_claims) }
+    }
+    assert (try heme.Server.checked(move Session {}, move partial)) is .Err(error) && error.field.starts_with("structure")
+    let blank = heme.Handlers<Session> { document_symbols: .Some(outline), document_symbol_label: .Some(" ") }
+    assert (try heme.Server.checked(move Session {}, move blank)) is .Err(error) && error.field == "document_symbol_label"
 }

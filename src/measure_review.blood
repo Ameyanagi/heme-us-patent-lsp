@@ -54,6 +54,44 @@ priv fn same_field(left: MeasureEntry, right: MeasureEntry) -> bool {
     left.field == right.field && unit_for_value(left.value) == unit_for_value(right.value)
 }
 
+priv fn is_base_range(entry: MeasureEntry) -> bool {
+    descriptive(entry.role) && entry.tier == 0 && entry.value is .Interval
+}
+
+priv fn section_index(sections: Vec<SpecSection>, pos: heme.Position) -> Option<u64> {
+    let after = std.slice.partition_point(sections, |part| { part.block.start.at_or_before(pos) })
+    if after == 0 || !sections[after - 1].block.touches(pos) { return .None }
+    .Some(after - 1)
+}
+
+priv fn governing_base(spec: Specification, item: MeasureEntry) -> Option<u64> {
+    let own_section = section_index(spec.sections, item.range.start)
+    let own_first: Option<u64> = .None
+    let own_count: u64 = 0
+    let desc_first: Option<u64> = .None
+    let desc_count: u64 = 0
+    let emb_first: Option<u64> = .None
+    let emb_count: u64 = 0
+    for i in 0..spec.entries.len() {
+        let other = spec.entries[i]
+        if !same_field(item, other) || !is_base_range(other) { continue }
+        if own_section.is_some() && section_index(spec.sections, other.range.start) == own_section {
+            if own_count == 0 { own_first = .Some(i) }
+            own_count += 1
+        }
+        if other.role == .Description {
+            if desc_count == 0 { desc_first = .Some(i) }
+            desc_count += 1
+        } else if other.role == .Embodiment {
+            if emb_count == 0 { emb_first = .Some(i) }
+            emb_count += 1
+        }
+    }
+    if own_count > 0 { return if own_count == 1 { own_first } else { .None } }
+    if desc_count > 0 { return if desc_count == 1 { desc_first } else { .None } }
+    if emb_count == 1 { emb_first } else { .None }
+}
+
 priv fn measurement_caption(item: MeasureEntry) -> str {
     if item.tier != 0 { return tier_name(item.tier) }
     if item.role == .Description { return "Base range" }
@@ -80,42 +118,79 @@ priv fn point_summary(bounds: MeasureRange, point: Quantity) -> str {
 priv fn measure_hover(entries: Vec<MeasureEntry>, pos: heme.Position) -> Option<heme.Hover> from {} {
     let focus = measure_at(entries, pos)?
     let item = entries[focus]
-    let text = "${item.field} · ${measurement_caption(item)} · line ${item.range.start.line + 1}\n${item.raw}"
+    let header_caption = measurement_caption(item)
+    let line = item.range.start.line + 1
+    let text = "${item.field} · $header_caption · line $line\n${item.raw}"
+    let md = "**${escape_markdown(item.field)}** · ${escape_markdown(header_caption)} · line $line\n\n${escape_markdown(item.raw)}"
     let rows: u64 = 0
     for i in 0..entries.len() {
         let other = entries[i]
         if i == focus || !same_field(item, other) { continue }
         if item.value is .Point && other.value is .Point { continue }
-        if rows >= 12 { text.push("\nMore matches in Find All References."); break }
+        if rows >= 12 {
+            text.push("\nMore matches in Find All References.")
+            md.push("\n- *More matches in Find All References.*")
+            break
+        }
+        if rows == 0 { md.push("\n") }
         let caption = measurement_caption(other)
         text.push("\n$caption · ${other.raw}")
+        md.push("\n- **${escape_markdown(caption)}** · ${escape_markdown(other.raw)}")
         if item.value is .Interval(bounds) && other.value is .Point(point) {
-            text.push(" · ${point_summary(bounds, point)}")
+            let summary = point_summary(bounds, point)
+            text.push(" · $summary")
+            md.push(" · ${escape_markdown(summary)}")
         } else if item.value is .Point(point) && other.value is .Interval(bounds) {
-            text.push(" · ${point_summary(bounds, point)}")
+            let summary = point_summary(bounds, point)
+            text.push(" · $summary")
+            md.push(" · ${escape_markdown(summary)}")
         }
-        text.push(" (line ${other.range.start.line + 1})")
+        let other_line = other.range.start.line + 1
+        text.push(" (line $other_line)")
+        md.push(" (line $other_line)")
         rows += 1
     }
-    if rows > 0 { text.push("\n\nMatches use the same property name. Check conditions in the draft.") }
-    .Some(heme.Hover { text, range: .Some(item.hit) })
+    if rows > 0 {
+        text.push("\n\nMatches use the same property name. Check conditions in the draft.")
+        md.push("\n\n*Matches use the same property name. Check conditions in the draft.*")
+    }
+    .Some(heme.Hover { text, markdown: .Some(md), range: .Some(item.hit) })
 }
 
 priv fn measure_locations(entries: Vec<MeasureEntry>, doc: heme.Document, pos: heme.Position,
-    definitions: bool, include: bool) -> Option<Vec<heme.Location>> from {} {
+    include: bool) -> Option<Vec<heme.Location>> from {} {
     let focus = measure_at(entries, pos)?
     let item = entries[focus]
-    if definitions && item.parent is .Some(parent) { return .Some([doc.location(entries[parent].range)]) }
     let result: Vec<heme.Location> = []
     for i in 0..entries.len() {
         let other = entries[i]
         if !same_field(item, other) || (!include && i == focus) { continue }
-        if definitions {
-            if descriptive(item.role) && item.value is .Interval {
-                if !(other.value is .Point) { continue }
-            } else if !descriptive(other.role) || other.tier != 0 || !(other.value is .Interval) { continue }
-        }
         result.push(doc.location(other.range))
+    }
+    .Some(move result)
+}
+
+priv fn measure_links(entries: Vec<MeasureEntry>, doc: heme.Document, pos: heme.Position)
+    -> Option<Vec<heme.LocationLink>> from {} {
+    let focus = measure_at(entries, pos)?
+    let item = entries[focus]
+    let origin = if item.range.touches(pos) { item.range } else { item.hit }
+    if item.parent is .Some(parent) {
+        let target = entries[parent]
+        let link = doc.location_link(target.hit, target.range)
+        link.origin_selection_range = .Some(origin)
+        return .Some([move link])
+    }
+    let result: Vec<heme.LocationLink> = []
+    for i in 0..entries.len() {
+        let other = entries[i]
+        if !same_field(item, other) || i == focus { continue }
+        if descriptive(item.role) && item.value is .Interval {
+            if !(other.value is .Point) { continue }
+        } else if !is_base_range(other) { continue }
+        let link = doc.location_link(other.hit, other.range)
+        link.origin_selection_range = .Some(origin)
+        result.push(move link)
     }
     .Some(move result)
 }

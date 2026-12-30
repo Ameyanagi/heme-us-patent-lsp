@@ -7,7 +7,7 @@ test "illustrated options distinguish named embodiments, comparisons and listed-
     assert data.groups.len() == 1
     assert data.sites.len() == 10
     for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
-        let c = heme.TestClient.with_options(move server(), move heme.TestOptions { encoding })?
+        let c = heme.TestClient.with_options(move server()?, move heme.TestOptions { encoding })?
         let uri = "untitled:design"
         c.open(uri, US_LANGUAGE, MATERIALS)?
         let doc = c.workspace().documents.get(uri).get()?
@@ -43,7 +43,7 @@ test "illustrated options distinguish named embodiments, comparisons and listed-
 }
 
 test "illustrated options require a matching category and explicit affirmative statements" {
-    let c = heme.TestClient.new(move server())?
+    let c = heme.TestClient.new(move server()?)?
     let uri = "untitled:materials"
     let intro = "Description\nFor example, the plate material may be copper or bronze.\n"
     let point = heme.Position { line: 1, character: 40 }

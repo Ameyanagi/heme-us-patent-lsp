@@ -5,7 +5,12 @@ Package {
     caps: [.Stdio]
     deps: [Dep {
         name: "heme"
-        source: .Git { url: "https://github.com/Ameyanagi/heme-lsp.git", rev: "727b3f4560408020fdb3116658b3df61c8a6fe80", path: "heme" }
+        source: .Git { url: "https://github.com/Ameyanagi/heme-lsp.git", rev: "0e3e014772ca130b6f9fc0da5f8096873f69154b", path: "heme" }
         caps: [.Stdio]
+    }]
+    test_deps: [Dep {
+        name: "heme_verify"
+        source: .Git { url: "https://github.com/Ameyanagi/heme-lsp.git", rev: "0e3e014772ca130b6f9fc0da5f8096873f69154b", path: "heme_verify" }
+        caps: []
     }]
 }

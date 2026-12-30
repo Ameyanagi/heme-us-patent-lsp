@@ -40,11 +40,12 @@ code --extensionDevelopmentPath="$PWD/editors/vscode" examples/dew.uspat
 
 Press **Ctrl+Shift+P** and choose **Heme US Patent: Open Specification Example**. An unsaved copy of the [fictional collector draft](examples/collector.uspat) opens with the caret on `even more preferably`. It works in Restricted Mode. The dimensions are hypothetical and no device was built or tested.
 
-1. Hover over `even more preferably`. The list shows the enclosing ranges, the value in each embodiment and example, and Claim 2. Compatible lengths are converted exactly, so `18000 nm` also appears as `18 µm`.
-2. Press **F12** to go to the enclosing `more preferably` range. On an example value, **F12** goes to the base range. **Shift+F12** lists every statement of the same property.
-3. Change `22` to `19` in the `more preferably` range. The narrower `17 to 20 µm` range gets a warning with a link to the range it exceeds. Press **Ctrl+Z** to clear it. The editor never proposes a number.
-4. Hover over `For example` in paragraph 0003. Each material shows where it is used. `brass` is marked `comparative only` and `titanium` is `listed only`. **F12** on `copper` opens its two uses, and **F12** on a use returns to the list.
-5. Replace `even more preferably` with `even more pre` and press **Ctrl+Space**. Completion finishes the phrase and leaves the number after it unchanged. `For ex` and `In one emb` work the same way at the start of a sentence.
+1. Hover over `even more preferably`. The formatted Markdown list shows the enclosing ranges, the value in each embodiment and example, and Claim 2. Compatible lengths are converted exactly, so `18000 nm` also appears as `18 µm`.
+2. Notice the inline unit-conversion hints beside differing length units: `0.028 mm` shows `= 28 µm` and `18000 nm` shows `= 18 µm`. Same-unit values (`20 µm`, `12 µm`, `30 µm`) and claim references stay free of hints. Ctrl+Click a hint to jump to its governing base range.
+3. Press **F12** to go to the enclosing `more preferably` range. On an example value, **F12** goes to the base range and previews the full statement. **Shift+F12** lists every statement of the same property.
+4. Change `22` to `19` in the `more preferably` range. The narrower `17 to 20 µm` range gets a warning with a link to the range it exceeds. Press **Ctrl+Z** to clear it. The editor never proposes a number.
+5. Hover over `For example` in paragraph 0003. Each material shows where it is used. `brass` is marked `comparative only` and `titanium` is `listed only`. **F12** on `copper` opens its two uses, and **F12** on a use returns to the list.
+6. Replace `even more preferably` with `even more pre` and press **Ctrl+Space**. Completion finishes the phrase and leaves the number after it unchanged. `For ex` and `In one emb` work the same way at the start of a sentence.
 
 日本語版の VS Code では、コマンドパレットで **Heme US Patent: 米国の明細書のサンプルを開く** を選択します。架空の英文明細書が未保存のコピーとして開き、`even more preferably` にカーソルが置かれます。ホバーすると、外側の範囲と各実施例の値を比較できます。
 
@@ -58,6 +59,18 @@ Press **Ctrl+Shift+P** and choose **Heme US Patent: Open Example**. The command 
 4. Press **Ctrl+Z** once to restore the original text and warning. To try completion, delete the number, press **Ctrl+Space** after `claim ` and choose Claim 2.
 
 日本語版の VS Code では、コマンドパレットで **Heme US Patent: 米国の請求項のサンプルを開く** を選択します。米国形式の英語の草稿が未保存のコピーとして開きます。最後の `claim 9` の `9` にカーソルを置き、**Ctrl+.** を押して抜粋を確認します。練習として **Change reference to Claim 2** を選ぶと番号だけが変わります。**Ctrl+Z** を１回押すと、元の文章と警告が戻ります。
+
+## Trace claim dependencies and move through a draft
+
+These work on the same example and on your own draft. Each one reads only the draft you are in, even if another open draft uses the same claim numbers.
+
+- **Claim dependencies.** Place the caret on a claim number and press **Shift+Alt+H** (**Peek Call Hierarchy**). Incoming calls are the claims that refer to it. Outgoing calls are the claims it refers to. Selecting a claim shows every citation behind that relationship. `claims 1–3` counts as a reference to Claim 2. Numbers without a heading in the draft, canceled rows and citations of other patents do not appear.
+- **Highlights.** With the caret on a claim number, the editor marks its heading as a write and each reference to it as a read. On a stated range, an example value or a listed material, defining base ranges and `For example` listings are marked as writes, and uses, embodiment values, nested preferred ranges and claim ranges as reads.
+- **Unit hints.** When an embodiment or example uses a different length unit from its governing base range (such as `18000 nm` against a `µm` range), an inline hint shows the exact converted value and links to the base range. Same-unit numbers and claim references show no hints.
+- **Folding.** Sections, embodiments, examples, claims that span several lines and blocks of two or more comment lines fold separately.
+- **Selection.** **Shift+Alt+Right** grows the selection from a word or number to its citation or measurement, then to the line, the claim or example, the section and the whole draft. **Shift+Alt+Left** shrinks it again.
+
+The hierarchy follows numbered references as they are printed. It does not decide whether a dependency is proper. If an edit moves or renumbers a claim while the hierarchy is open, its old entry returns nothing. Open the hierarchy again from the claim. A claim with more than 16,384 combined citations reports an error instead of a partial list.
 
 ## Work on your own draft
 
@@ -138,7 +151,7 @@ scripts/fetch.sh
 blood build --frozen --release -o heme-us-patent-lsp
 ```
 
-Quick Fixes require [Heme's versioned edit support](https://github.com/Ameyanagi/heme-lsp/blob/727b3f4560408020fdb3116658b3df61c8a6fe80/docs/actions.md). The client must advertise `textDocument.codeAction.codeActionLiteralSupport` and `workspace.workspaceEdit.documentChanges`. The VS Code client discards a pending response if the document closes, its language or version changes, or the request is canceled.
+Quick Fixes require [Heme's versioned edit support](https://github.com/Ameyanagi/heme-lsp/blob/0e3e014772ca130b6f9fc0da5f8096873f69154b/docs/actions.md). The client must advertise `textDocument.codeAction.codeActionLiteralSupport` and `workspace.workspaceEdit.documentChanges`. A client with `changeAnnotationSupport` also receives a description of each fix for its edit preview. It never asks for confirmation. The server publishes warnings itself and does not offer pull diagnostics, because VS Code would list each warning twice. The VS Code client discards a pending response if the document closes, its language or version changes, or the request is canceled.
 
 ## Verify a clean checkout
 
@@ -161,7 +174,7 @@ The seed sweep runs the randomized tests, including comparisons with a fresh par
 
 To compare update costs, run `blood bench --frozen --samples 15 --warmup-ms 25 --min-ms 100`. The [paired Blood benchmarks](src/benchmark_tests.blood) alternate a reference edit and undo in 32- and 512-claim drafts. The `lines` pairs insert and remove a continuation in 512-claim drafts. The `full` and `edit` paths both compute diagnostics. The timings exclude snapshot creation and editor communication.
 
-Both editor tests run in disposable profiles in Restricted Mode. The first links the built source extension. The second installs only the packaged VSIX. A metadata-only development extension hosts the tests. Each run checks three cold starts, one by filename and one with each example command. The tests verify that plain text and unrelated files stay inactive. They apply and undo the second Quick Fix on files and unsaved copies, follow the changed links, switch languages, check the child executable and restart it. They also compare the collector's ranges and materials, trigger and undo a range warning, and complete preference wording. Finally, they verify that settings and files remain unchanged on disk.
+Both editor tests run in disposable profiles in Restricted Mode. The first links the built source extension. The second installs only the packaged VSIX. A metadata-only development extension hosts the tests. Each run checks three cold starts, one by filename and one with each example command. The tests verify that plain text and unrelated files stay inactive. They apply and undo the second Quick Fix on files and unsaved copies, follow the changed links (`LocationLink`), switch languages, check the child executable and restart it. They also check folding, selection steps, write/read highlights, claim dependencies and unit-conversion inlay hints. They compare the collector's ranges and materials, trigger and undo a range warning, and complete preference wording. Finally, they verify that settings and files remain unchanged on disk.
 
 ## License
 

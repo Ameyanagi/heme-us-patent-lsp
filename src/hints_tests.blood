@@ -1,0 +1,137 @@
+namespace uspatentls
+
+priv const HINT_DRAFT: str = "Detailed Description\r\n[0001] 💧 marks the inlet. The coating thickness is at least 10 µm and less than 30 µm,\r\n    preferably 12 to 25 µm inclusive.\r\nThe temperature is 20 to 40 °C.\r\nEmbodiment A\r\nThe coating thickness is 20 µm.\r\nAlternative Embodiment B\r\nThe coating thickness is 0.028 mm.\r\nAlternative Example 2\r\nThe coating thickness is 18000 nm.\r\nExample 3\r\nThe temperature is 25 °C.\r\nThe width is 5000 nm.\r\nClaims\r\n1. A plate.\r\n2. The plate of claim 1, wherein the coating thickness is at least 10 µm and less than 30 µm."
+
+priv fn hint_text(hint: heme.InlayHint) -> str {
+    match hint.label {
+        .Text(value) => value.clone(),
+        .Parts(parts) => {
+            let out = ""
+            for part in parts { out.push(part.value) }
+            out
+        },
+    }
+}
+
+test "unit conversion hints appear only for differing length units in each encoding and profile" {
+    for profile in [heme.TestProfile.Minimal, heme.TestProfile.Standard, heme.TestProfile.Modern] {
+        for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+            let c = heme.TestClient.with_options(move server()?, move heme.TestOptions { profile, encoding })?
+            let uri = "untitled:hints"
+            c.open(uri, US_LANGUAGE, HINT_DRAFT)?
+            let doc = c.workspace().documents.get(uri).get()?
+            let whole = doc.range(0, doc.text().len()).get()?
+            let base = c.find_nth(uri, "at least 10 µm and less than 30 µm", 0)?
+            let mm = c.find(uri, "0.028 mm")?
+            let nm = c.find(uri, "18000 nm")?
+            let hints = c.inlay_hint(uri, whole)?.get()?
+            assert hints.len() == 2
+            assert hints[0].position == mm.end && hint_text(hints[0]) == "= 28 µm"
+            assert hints[0].padding_left == .Some(true) && hints[0].tooltip.is_some()
+            assert hints[0].label is .Parts(parts) && parts.len() == 1 &&
+                parts[0].location is .Some(loc) && loc.uri == uri && loc.range == base &&
+                parts[0].tooltip.is_none()
+            assert hints[1].position == nm.end && hint_text(hints[1]) == "= 18 µm"
+            assert hints[1].padding_left == .Some(true) && hints[1].tooltip.is_some()
+            assert hints[1].label is .Parts(parts) && parts.len() == 1 &&
+                parts[0].location is .Some(loc) && loc.uri == uri && loc.range == base &&
+                parts[0].tooltip.is_none()
+            // Strictly filter to the requested viewport, including single-point edges.
+            let top = heme.Range { start: heme.Position { line: 0, character: 0 }, end: heme.Position { line: 6, character: 0 } }
+            assert c.inlay_hint(uri, top)?.get()?.is_empty()
+            let only_mm = heme.Range { start: mm.end, end: mm.end }
+            let mm_only = c.inlay_hint(uri, only_mm)?.get()?
+            assert mm_only.len() == 1 && hint_text(mm_only[0]) == "= 28 µm"
+            let just_before_nm = heme.Range {
+                start: nm.start
+                end: heme.Position { line: nm.end.line, character: nm.end.character - 1 }
+            }
+            assert c.inlay_hint(uri, just_before_nm)?.get()?.is_empty()
+            let tail = heme.Range { start: heme.Position { line: 10, character: 0 }, end: whole.end }
+            assert c.inlay_hint(uri, tail)?.get()?.is_empty()
+            c.shutdown()?
+        }
+    }
+}
+
+test "unit hints update on edits and preserve single-draft isolation and exclusion" {
+    let c = heme.TestClient.new(move server()?)?
+    let a = "untitled:a"
+    let b = "untitled:b"
+    let text_a = "Detailed Description\nThe coating thickness is 10–30 µm.\nExample 1\nThe coating thickness is 18000 nm."
+    let text_b = "Detailed Description\nThe coating thickness is 0.01–0.03 mm.\nExample 1\nThe coating thickness is 18000 nm."
+    c.open(a, US_LANGUAGE, text_a)?
+    c.open(b, US_LANGUAGE, text_b)?
+    let span_a = c.workspace().documents.get(a).get()?.range(0, text_a.len()).get()?
+    let span_b = c.workspace().documents.get(b).get()?.range(0, text_b.len()).get()?
+    let hints_a = c.inlay_hint(a, span_a)?.get()?
+    let hints_b = c.inlay_hint(b, span_b)?.get()?
+    assert hints_a.len() == 1 && hint_text(hints_a[0]) == "= 18 µm"
+    assert hints_a[0].label is .Parts(parts) && parts[0].location is .Some(loc) && loc.uri == a
+    assert hints_b.len() == 1 && hint_text(hints_b[0]) == "= 0.018 mm"
+    assert hints_b[0].label is .Parts(parts) && parts[0].location is .Some(loc) && loc.uri == b
+    // Changing to the same unit removes the hint; restoring brings it back.
+    let same_unit = text_a.replace("18000 nm", "18 µm")
+    c.replace(a, same_unit)?
+    let span_same = c.workspace().documents.get(a).get()?.range(0, same_unit.len()).get()?
+    assert c.inlay_hint(a, span_same)?.get()?.is_empty()
+    c.replace(a, text_a)?
+    assert c.inlay_hint(a, span_a)?.get()?.len() == 1
+    // Closed drafts and conflicting .jppat files return null.
+    c.close(a)?
+    assert c.inlay_hint(a, span_a)?.is_none()
+    assert c.inlay_hint(b, span_b)?.get()?.len() == 1
+    c.open("file:///excluded.jppat", US_LANGUAGE, text_a)?
+    assert c.inlay_hint("file:///excluded.jppat", span_a)?.is_none()
+    c.shutdown()?
+}
+
+test "unit hints prefer the value's own section and stay silent when the governing base is ambiguous" {
+    let c = heme.TestClient.new(move server()?)?
+    let uri = "untitled:governing"
+
+    // (a) Embodiment B defines its own µm base range and uses a µm value after Embodiment A's mm base.
+    let own_section = "Detailed Description\nEmbodiment A\nThe coating thickness is 1–2 mm.\nEmbodiment B\nThe coating thickness is 10–30 µm.\nThe coating thickness is 20 µm."
+    c.open(uri, US_LANGUAGE, own_section)?
+    let span_a = c.workspace().documents.get(uri).get()?.range(0, own_section.len()).get()?
+    assert c.inlay_hint(uri, span_a)?.get()?.is_empty()
+
+    // Repeated section titles still resolve by section position, not by title text.
+    let repeated_title = "Detailed Description\nEmbodiment\nThe coating thickness is 1–2 mm.\nEmbodiment\nThe coating thickness is 10–30 µm.\nThe coating thickness is 20 µm."
+    c.replace(uri, repeated_title)?
+    let span_rep = c.workspace().documents.get(uri).get()?.range(0, repeated_title.len()).get()?
+    assert c.inlay_hint(uri, span_rep)?.get()?.is_empty()
+
+    // (b) Example 1 with no Description base and two Embodiment bases is ambiguous -> no hint.
+    let two_embodiments = "Detailed Description\nEmbodiment A\nThe coating thickness is 1–2 mm.\nEmbodiment B\nThe coating thickness is 10–30 µm.\nExample 1\nThe coating thickness is 20 µm."
+    c.replace(uri, two_embodiments)?
+    let span_b = c.workspace().documents.get(uri).get()?.range(0, two_embodiments.len()).get()?
+    assert c.inlay_hint(uri, span_b)?.get()?.is_empty()
+
+    // (c) Two Description bases with an example value is ambiguous -> no hint.
+    let two_descriptions = "Detailed Description\nThe coating thickness is 10–30 µm.\nThe coating thickness is 1–2 mm.\nExample 1\nThe coating thickness is 1.5 mm."
+    c.replace(uri, two_descriptions)?
+    let span_c = c.workspace().documents.get(uri).get()?.range(0, two_descriptions.len()).get()?
+    assert c.inlay_hint(uri, span_c)?.get()?.is_empty()
+
+    // A single Description base still governs over a separate Embodiment base for Example 1.
+    let desc_wins = "Detailed Description\nThe coating thickness is 10–30 µm.\nEmbodiment A\nThe coating thickness is 1–2 mm.\nExample 1\nThe coating thickness is 0.02 mm."
+    c.replace(uri, desc_wins)?
+    let span_d = c.workspace().documents.get(uri).get()?.range(0, desc_wins.len()).get()?
+    let hints_d = c.inlay_hint(uri, span_d)?.get()?
+    assert hints_d.len() == 1 && hint_text(hints_d[0]) == "= 20 µm"
+
+    c.shutdown()?
+}
+
+test "unit hints skip values matching either endpoint unit of a mixed-unit base range" {
+    let c = heme.TestClient.new(move server()?)?
+    let uri = "untitled:mixed"
+    let text = "Detailed Description\nThe coating thickness is 500 nm to 2 µm.\nExample 1\nThe coating thickness is 1.5 µm.\nExample 2\nThe coating thickness is 750 nm.\nExample 3\nThe coating thickness is 0.001 mm."
+    c.open(uri, US_LANGUAGE, text)?
+    let whole = c.workspace().documents.get(uri).get()?.range(0, text.len()).get()?
+    let hints = c.inlay_hint(uri, whole)?.get()?
+    let mm = c.find(uri, "0.001 mm")?
+    assert hints.len() == 1 && hints[0].position == mm.end && hint_text(hints[0]) == "= 1000 nm"
+    c.shutdown()?
+}

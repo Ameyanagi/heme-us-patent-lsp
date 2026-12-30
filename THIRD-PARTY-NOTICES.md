@@ -2,7 +2,7 @@
 
 ## Heme
 
-This project adapts the US grammar, editor integration, example and tests from [Heme Patent Claims at d58630c](https://github.com/Ameyanagi/heme-patent-lsp/commit/d58630c88bd4c84057a5ef593a47add8989da3ba). It uses the [Heme language server framework at 727b3f4](https://github.com/Ameyanagi/heme-lsp/tree/727b3f4560408020fdb3116658b3df61c8a6fe80). The decimal arithmetic for measurements is adapted from [Heme JP Patent](https://github.com/Ameyanagi/heme-jp-patent-lsp).
+This project adapts the US grammar, editor integration, example and tests from [Heme Patent Claims at d58630c](https://github.com/Ameyanagi/heme-patent-lsp/commit/d58630c88bd4c84057a5ef593a47add8989da3ba). It uses the [Heme language server framework at 0e3e014](https://github.com/Ameyanagi/heme-lsp/tree/0e3e014772ca130b6f9fc0da5f8096873f69154b). The decimal arithmetic for measurements is adapted from [Heme JP Patent](https://github.com/Ameyanagi/heme-jp-patent-lsp).
 
 Copyright (c) 2026 Ameyanagi and contributors. All three are available under `MIT OR Apache-2.0`. The repository includes [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE). The packaged extension includes both licenses in `LICENSE.txt`.
 

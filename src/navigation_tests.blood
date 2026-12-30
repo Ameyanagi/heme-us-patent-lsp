@@ -3,7 +3,7 @@ namespace uspatentls
 priv const SYMBOLS: str = r#"{"jsonrpc":"2.0","id":"outline","method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file:///lamp.uspat"}}}"#
 
 test "outline preserves multiline ranges and selects just the heading digits" {
-    let app = server()
+    let app = server()?
     let init = app.handle(INIT)?
     let caps = std.json.Cursor.new(init[0]).field("result")?.field("capabilities")?
     assert caps.field("documentSymbolProvider")?.as_bool()?
@@ -20,7 +20,7 @@ test "outline preserves multiline ranges and selects just the heading digits" {
 }
 
 test "US text edits replace the existing number and keep surrounding prose" {
-    let app = server()
+    let app = server()?
     let _ = app.handle(INIT)?
     let _ = app.handle(READY)?
     let _ = app.handle(OPEN)?
@@ -81,7 +81,7 @@ test "mixed-width prefixes match numeric identity and retain typed digits" {
 
 test "applying a completion before prose preserves token boundaries, comments and navigation" {
     for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
-        let client = heme.TestClient.with_options(move server(), move heme.TestOptions { encoding })?
+        let client = heme.TestClient.with_options(move server()?, move heme.TestOptions { encoding })?
         let uri = "untitled:insert"
         for suffix in ["wherein a plate is flat.", "or 2.", "ΔT is measured.", "測定.", "_tag.", "// claim 9."] {
             let lead = "3. The 💡 lamp of claim "

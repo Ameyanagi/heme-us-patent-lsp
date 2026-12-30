@@ -28,6 +28,8 @@ Each draft has a separate index. Choose a claim in **Outline** to jump to its he
 
 The status explains when a `.jppat` filename excludes a draft. Status messages and the example command are available in English and Japanese. US mode allows en and em dashes and curly quotation marks in Unicode highlighting, while keeping other Unicode settings in effect.
 
+With the caret on a claim number, press **Shift+Alt+H** to see which claims refer to it and which claims it refers to in the same draft. Highlights distinguish defining headings, base ranges and `For example` listings from their uses. Sections, embodiments, examples, longer claims and comment blocks fold. **Shift+Alt+Right** grows a selection from a number to its citation, line, claim and section. Inline unit-conversion hints appear beside example values whose length unit differs from their governing base range and link back to it.
+
 Quick Fixes preserve digit width and show up to four earlier headings in document order. You decide which reference is appropriate. Ranges, groups, status labels and ambiguous references can suppress these choices.
 
 This extension runs in Restricted Mode. It starts the bundled Linux x64 server over standard I/O, with no workspace command. The server works offline on the text supplied by the editor.

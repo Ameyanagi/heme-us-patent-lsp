@@ -61,6 +61,66 @@ priv fn target(draft: Draft, pos: heme.Position) -> Option<Mark> {
     previous
 }
 
+// Escape Markdown metacharacters and block openers in untrusted draft text
+// while keeping ordinary sentence punctuation and decimal points readable.
+priv fn escape_markdown(s: str) -> str {
+    let out = ""
+    let at_line_start = true
+    let leading_digits = false
+    let i: u64 = 0
+    while i < s.len() {
+        let step = std.text.decode_char(s, i)
+        let c = step.c
+        let next = i + step.len
+        if c == '\n' || c == '\r' {
+            out.push_char(c)
+            at_line_start = true
+            leading_digits = false
+            i = next
+            continue
+        }
+        if at_line_start && (c == ' ' || c == '\t') {
+            out.push_char(c)
+            i = next
+            continue
+        }
+        if at_line_start && c >= '0' && c <= '9' {
+            out.push_char(c)
+            leading_digits = true
+            i = next
+            continue
+        }
+        if leading_digits && (c == '.' || c == ')') {
+            let ends_marker = next == s.len() || s.byte(next) == ' ' || s.byte(next) == '\t' ||
+                s.byte(next) == '\r' || s.byte(next) == '\n'
+            if ends_marker { out.push("\\") }
+            out.push_char(c)
+            at_line_start = false
+            leading_digits = false
+            i = next
+            continue
+        }
+        let opener = at_line_start && !leading_digits && (c == '-' || c == '+' || c == '=')
+        at_line_start = false
+        leading_digits = false
+        if c == '&' { out.push("&amp;") }
+        else if c == '<' { out.push("&lt;") }
+        else if c == '>' { out.push("&gt;") }
+        else if c == ':' && s.matches_at(next, "//") { out.push("&#58;") }
+        else if c == '.' && i >= 3 && s.is_char_boundary(i - 3) && folded_at(s, i - 3, "www") { out.push("&#46;") }
+        else if c == '@' { out.push("&#64;") }
+        else if opener || c == '\\' || c == '`' || c == '*' || c == '_' || c == '{' || c == '}' ||
+            c == '[' || c == ']' || c == '#' || c == '|' || c == '~' {
+            out.push("\\")
+            out.push_char(c)
+        } else {
+            out.push_char(c)
+        }
+        i = next
+    }
+    out
+}
+
 priv fn describe(draft: Draft, id: u64) -> str {
     let name = label(id)
     let .Some(i) = draft.first_claim.lookup(id) else {
@@ -81,6 +141,26 @@ priv fn describe(draft: Draft, id: u64) -> str {
     text
 }
 
+priv fn describe_markdown(draft: Draft, id: u64) -> str {
+    let name = label(id)
+    let .Some(i) = draft.first_claim.lookup(id) else {
+        return escape_markdown(missing_text(id, .None))
+    }
+    if draft.ambiguous.contains(id) {
+        return "**$name** has multiple headings. Go to Definition lists them all."
+    }
+    let claim = draft.claims[i]
+    let line = claim.heading.range.start.line + 1
+    let count: u64 = 0
+    for link in draft.links {
+        if mention(link, id).is_some() { count += 1 }
+    }
+    let text = if count == 1 { "**$name** · line $line · 1 reference" }
+        else { "**$name** · line $line · $count references" }
+    if !claim.preview.is_empty() { text.push("\n\n${escape_markdown(claim.preview)}") }
+    text
+}
+
 priv fn hover(mut session: Session, ctx: heme.Context, pos: heme.Position, mut _client: heme.Client) -> heme.Answer<heme.Hover> {
     let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
     if choice_hover(draft.spec.alternatives, pos) is .Some(answer) { return .Value(move answer) }
@@ -93,7 +173,11 @@ priv fn hover(mut session: Session, ctx: heme.Context, pos: heme.Position, mut _
             if notice.id == mark.id && notice.range.contains_range(mark.range) { return .Empty }
         }
     }
-    .Value(heme.Hover { text: describe(draft, mark.id), range: .Some(mark.range) })
+    .Value(heme.Hover {
+        text: describe(draft, mark.id)
+        markdown: .Some(describe_markdown(draft, mark.id))
+        range: .Some(mark.range)
+    })
 }
 
 priv fn locations(draft: Draft, doc: heme.Document, id: u64, headings: bool, links: bool) -> Vec<heme.Location> from {} {
@@ -115,12 +199,24 @@ priv fn locations(draft: Draft, doc: heme.Document, id: u64, headings: bool, lin
     result
 }
 
+priv fn claim_links(draft: Draft, doc: heme.Document, mark: Mark) -> Vec<heme.LocationLink> from {} {
+    let result: Vec<heme.LocationLink> = []
+    for claim in draft.claims {
+        if claim.heading.id == mark.id {
+            let link = doc.location_link(claim.block, claim.heading.range)
+            link.origin_selection_range = .Some(mark.range)
+            result.push(move link)
+        }
+    }
+    result
+}
+
 priv fn definition(mut session: Session, ctx: heme.Context, pos: heme.Position, mut _client: heme.Client) -> heme.Answer<heme.GotoResult> {
     let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
-    if choice_locations(draft.spec.alternatives, ctx.document, pos, true, false) is .Some(links) { return .Value(.Locations(move links)) }
-    if measure_locations(draft.spec.entries, ctx.document, pos, true, false) is .Some(links) { return .Value(.Locations(move links)) }
+    if choice_links(draft.spec.alternatives, ctx.document, pos) is .Some(links) { return .Value(.Links(move links)) }
+    if measure_links(draft.spec.entries, ctx.document, pos) is .Some(links) { return .Value(.Links(move links)) }
     let .Some(mark) = target(draft, pos) else { return .Empty }
-    .Value(.Locations(locations(draft, ctx.document, mark.id, true, false)))
+    .Value(.Links(claim_links(draft, ctx.document, mark)))
 }
 
 priv fn references(mut session: Session, ctx: heme.Context, params: heme.ReferenceParams, mut _client: heme.Client)
@@ -128,13 +224,14 @@ priv fn references(mut session: Session, ctx: heme.Context, params: heme.Referen
     let pos = params.position
     let include = params.include_declaration
     let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
-    if choice_locations(draft.spec.alternatives, ctx.document, pos, false, include) is .Some(links) { return .Value(move links) }
-    if measure_locations(draft.spec.entries, ctx.document, pos, false, include) is .Some(links) { return .Value(move links) }
+    if choice_locations(draft.spec.alternatives, ctx.document, pos, include) is .Some(links) { return .Value(move links) }
+    if measure_locations(draft.spec.entries, ctx.document, pos, include) is .Some(links) { return .Value(move links) }
     let .Some(mark) = target(draft, pos) else { return .Empty }
     .Value(locations(draft, ctx.document, mark.id, include, true))
 }
 
-priv fn server() -> heme.Server<Session> {
+// A registration mistake fails here instead of silently hiding a feature.
+priv fn server() -> heme.Server<Session> fails { heme.RegistrationError } {
     let handlers = heme.Handlers<Session> {
         server_info: .Some(heme.ServerInfo { name: "Heme US Patent" })
         language_ids: [US_LANGUAGE]
@@ -144,14 +241,32 @@ priv fn server() -> heme.Server<Session> {
         definition: .Some(definition)
         references: .Some(references)
         document_symbols: .Some(outline)
+        document_symbol_label: .Some("US Patent Draft")
         completion: .Some(complete)
         code_actions: .Some(quick_fixes)
+        code_action_kinds: ["quickfix"]
+        structure: heme.StructureHandlers<Session> {
+            document_highlight: .Some(highlights)
+            folding_range: .Some(folds)
+            selection_range: .Some(expand_selections)
+            prepare_call_hierarchy: .Some(prepare_claims)
+            incoming_calls: .Some(dependents)
+            outgoing_calls: .Some(dependencies)
+        }
+        semantic: heme.SemanticHandlers<Session> {
+            inlay_hint: .Some(unit_hints)
+        }
     }
-    heme.Server.new(move Session {}, move handlers)
+    heme.Server.checked(move Session {}, move handlers)?
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio } {
-    let app = server()
+    let app = try { server()? } catch {
+        heme.RegistrationError { field, message } => {
+            std.sys.Stdio.eprintln("Invalid server registration in $field: $message")
+            return 1
+        },
+    }
     try { app.serve_stdio()? } catch {
         _ => {
             std.sys.Stdio.eprintln("Could not read or write an LSP message.")

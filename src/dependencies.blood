@@ -1,0 +1,104 @@
+namespace uspatentls
+
+// The editor returns this key with a prepared claim. It is only a hint. The
+// number and the heading's place must still match the live draft.
+@derive(Copy, std.Json)
+priv struct ClaimKey { claim: u64 }
+
+priv fn claim_item(doc: heme.Document, claim: Claim) -> heme.HierarchyItem from {} {
+    // Use the same name, icon and excerpt as the outline.
+    let item = doc.hierarchy_item(label(claim.heading.id), .Module, claim.block, claim.heading.range)
+    if !claim.preview.is_empty() { item.detail = .Some(claim.preview.clone()) }
+    item.set_data(ClaimKey { claim: claim.heading.id })
+    item
+}
+
+// A heading stands for itself. A reference to a duplicated number offers
+// every heading, just as Go to Definition does.
+priv fn prepare_claims(mut session: Session, ctx: heme.Context, pos: heme.Position, mut _client: heme.Client)
+    -> heme.Answer<Vec<heme.HierarchyItem>> {
+    let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
+    let .Some(mark) = target(draft, pos) else { return .Empty }
+    let items: Vec<heme.HierarchyItem> = []
+    for claim in draft.claims {
+        if claim.heading == mark { return .Value([claim_item(ctx.document, claim)]) }
+        if claim.heading.id == mark.id { items.push(claim_item(ctx.document, claim)) }
+    }
+    if items.is_empty() { return .Empty }
+    .Value(items)
+}
+
+// An edit can move or renumber the claim after the editor asked for it.
+// Return nothing then. Guessing could show another claim's dependencies.
+priv fn live_claim(draft: Draft, item: heme.HierarchyItem) -> Option<u64> {
+    let .Ok(.Some(key)) = try item.data<ClaimKey>() else { return .None }
+    let heading = Mark { id: key.claim, range: item.selection_range }
+    for i in 0..draft.claims.len() {
+        if draft.claims[i].heading == heading { return .Some(i) }
+    }
+    .None
+}
+
+// A link records its owner's number, which a duplicate heading can share.
+// Its place in the draft identifies the claim that contains it.
+priv fn first_link(draft: Draft, claim: u64) -> u64 {
+    if claim == draft.claims.len() { return draft.links.len() }
+    let start = draft.claims[claim].block.start
+    std.slice.partition_point(draft.links, |link| { !start.at_or_before(link.first.range.start) })
+}
+
+priv fn call_sites(draft: Draft, first: u64, after: u64, id: u64) -> Vec<heme.Range> {
+    let ranges: Vec<heme.Range> = []
+    for i in first..after {
+        if mention(draft.links[i], id) is .Some(range) { ranges.push(range) }
+    }
+    ranges
+}
+
+// Claims in the same draft that cite this one. An item from another file
+// can only reach the draft stored under its own URI.
+priv fn dependents(mut session: Session, workspace: heme.Workspace, item: heme.HierarchyItem, mut _client: heme.Client)
+    -> heme.Answer<Vec<heme.IncomingCall>> {
+    let .Some(doc) = workspace.documents.get(item.uri) else { return .Empty }
+    let .Some(draft) = session.drafts.get_view(item.uri) else { return .Empty }
+    let .Some(index) = live_claim(draft, item) else { return .Empty }
+    let id = draft.claims[index].heading.id
+    let calls: Vec<heme.IncomingCall> = []
+    let first = first_link(draft, 0)
+    for i in 0..draft.claims.len() {
+        let after = first_link(draft, i + 1)
+        let from_ranges = call_sites(draft, first, after, id)
+        first = after
+        if from_ranges.is_empty() { continue }
+        calls.push(heme.IncomingCall { caller: claim_item(doc, draft.claims[i]), from_ranges })
+    }
+    .Value(calls)
+}
+
+// Claims with a heading in the same draft that this one cites. Walk the
+// headings, never the numbers, because a range can span a million of them.
+// Many wide ranges in one claim still multiply. Refuse a partial answer.
+priv fn cited_claims(doc: heme.Document, draft: Draft, index: u64, limit: u64) -> heme.Answer<Vec<heme.OutgoingCall>> from {} {
+    let first = first_link(draft, index)
+    let after = first_link(draft, index + 1)
+    let calls: Vec<heme.OutgoingCall> = []
+    let sites: u64 = 0
+    for claim in draft.claims {
+        let from_ranges = call_sites(draft, first, after, claim.heading.id)
+        if from_ranges.is_empty() { continue }
+        sites += from_ranges.len()
+        if sites > limit {
+            return .Error { code: heme.REQUEST_FAILED, message: "This claim has too many references to list." }
+        }
+        calls.push(heme.OutgoingCall { callee: claim_item(doc, claim), from_ranges })
+    }
+    .Value(calls)
+}
+
+priv fn dependencies(mut session: Session, workspace: heme.Workspace, item: heme.HierarchyItem, mut _client: heme.Client)
+    -> heme.Answer<Vec<heme.OutgoingCall>> {
+    let .Some(doc) = workspace.documents.get(item.uri) else { return .Empty }
+    let .Some(draft) = session.drafts.get_view(item.uri) else { return .Empty }
+    let .Some(index) = live_claim(draft, item) else { return .Empty }
+    cited_claims(doc, draft, index, MAX_LINKS)
+}

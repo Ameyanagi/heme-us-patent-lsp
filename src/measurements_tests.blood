@@ -4,7 +4,7 @@ priv const COATINGS: str = "Detailed Description\r\n[0001] 💧 on the tray mark
 
 test "a preference points to its parent and each example shows exact comparisons in all encodings" {
     for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
-        let c = heme.TestClient.with_options(move server(), move heme.TestOptions { encoding })?
+        let c = heme.TestClient.with_options(move server()?, move heme.TestOptions { encoding })?
         let uri = "untitled:collector"
         c.open(uri, US_LANGUAGE, COATINGS)?
         assert c.diagnostics(uri).get()?.diagnostics.is_empty()
@@ -40,7 +40,7 @@ test "a preference points to its parent and each example shows exact comparisons
 }
 
 test "editing only the enclosing preference creates a linked warning without numerical fixes and undo clears it" {
-    let c = heme.TestClient.new(move server())?
+    let c = heme.TestClient.new(move server()?)?
     let uri = "file:///collector.uspat"
     c.open(uri, US_LANGUAGE, COATINGS)?
     let doc = c.workspace().documents.get(uri).get()?
@@ -93,7 +93,7 @@ test "qualified examples stay distinct from descriptive ranges even without numb
 }
 
 test "a fresh heading, paragraph, annotation, qualifier or unrelated property breaks a preference chain" {
-    let c = heme.TestClient.new(move server())?
+    let c = heme.TestClient.new(move server()?)?
     let uri = "untitled:description"
     c.open(uri, US_LANGUAGE, "Specification")?
     for text in ["The coating thickness is about 10–30 µm, preferably 31–33 µm.",
@@ -136,15 +136,15 @@ test "only equal property names and compatible units share ranges, definitions o
     let spec = reviewed(text).spec
     assert spec.entries.len() == 6
     let point = spec.entries[3].range.start
-    let ranges = measure_locations(spec.entries, doc, point, true, false).get()?
-    assert ranges.len() == 1 && ranges[0].range == spec.entries[0].range
+    let ranges = measure_links(spec.entries, doc, point).get()?
+    assert ranges.len() == 1 && ranges[0].target_selection_range == spec.entries[0].range
     let content = measure_hover(spec.entries, point).get()?.text
     assert content.contains("12–24 µm") && !content.contains("4–8 µm")
-    assert measure_locations(spec.entries, doc, spec.entries[5].range.end, true, false).get()?.is_empty()
+    assert measure_links(spec.entries, doc, spec.entries[5].range.end).get()?.is_empty()
 }
 
 test "only explicit empty intervals and demonstrably non-nested edges warn and no numeric actions exist" {
-    let c = heme.TestClient.new(move server())?
+    let c = heme.TestClient.new(move server()?)?
     let uri = "untitled:edge"
     c.open(uri, US_LANGUAGE, "Description")?
     for (input, code) in [("at least 10 and less than 10 µm", "empty-measure-range"), ("0.02 mm to 15000 nm", "empty-measure-range"),

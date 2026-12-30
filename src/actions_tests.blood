@@ -3,7 +3,7 @@ namespace uspatentls
 test "US Quick Fixes replace exactly the selected number, reconnect navigation and survive undo" {
     for uri in ["file:///dew.uspat", "untitled:draft"] {
         for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
-            let editor = heme.TestClient.with_options(move server(), move heme.TestOptions { encoding })?
+            let editor = heme.TestClient.with_options(move server()?, move heme.TestOptions { encoding })?
             assert editor.capabilities().code_actions is .Some(options) && options.kinds == ["quickfix"]
             let original = exercise()
             editor.open(uri, US_LANGUAGE, original)?
@@ -54,7 +54,7 @@ test "US Quick Fixes replace exactly the selected number, reconnect navigation a
 }
 
 test "action filtering and unrelated or stale hints never choose the location or the replacement" {
-    let editor = heme.TestClient.new(move server())?
+    let editor = heme.TestClient.new(move server()?)?
     let uri = "untitled:targets"
     let text = "1. A clip.\n2. A bracket.\n3. A clip of claim 9.\n4. A pin of claim 9."
     editor.open(uri, US_LANGUAGE, text)?
@@ -88,7 +88,7 @@ test "action filtering and unrelated or stale hints never choose the location or
 }
 
 test "edits and a close and reopen at the same numeric version invalidate old choices" {
-    let editor = heme.TestClient.new(move server())?
+    let editor = heme.TestClient.new(move server()?)?
     let uri = "file:///lamp.uspat"
     let text = "1. A lamp.\r\n2. A shade of claim 9."
     editor.open(uri, US_LANGUAGE, text)?
@@ -110,7 +110,7 @@ test "edits and a close and reopen at the same numeric version invalidate old ch
 }
 
 test "an inserted source removes local actions, including after a wrap or an obsolete diagnostic hint" {
-    let client = heme.TestClient.new(move server())?
+    let client = heme.TestClient.new(move server()?)?
     let uri = "untitled:source"
     let lead = "1. A lamp.\n2. A base.\n3. A lamp of "
     let original = "${lead}claim 9."
@@ -137,7 +137,7 @@ test "an inserted source removes local actions, including after a wrap or an obs
 }
 
 test "a Quick Fix is absent for grouped, status, duplicate, ambiguous and unsuitable references" {
-    let editor = heme.TestClient.new(move server())?
+    let editor = heme.TestClient.new(move server()?)?
     let uri = "untitled:blocked"
     let drafts: Vec<str> = [
         "1. A lamp.\n2. A lamp of claims 1–9.", "1. A lamp.\n2. A lamp of claim 1 or 9.",
@@ -160,7 +160,7 @@ test "a Quick Fix is absent for grouped, status, duplicate, ambiguous and unsuit
 }
 
 test "malformed diagnostic hints cannot supply a replacement or suppress a genuine warning" {
-    let app = server()
+    let app = server()?
     let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"workspace":{"workspaceEdit":{"documentChanges":true}},"textDocument":{"codeAction":{"codeActionLiteralSupport":{"codeActionKind":{"valueSet":["quickfix"]}},"isPreferredSupport":true}}}}}"#
     let _ = app.handle(init)?
     let _ = app.handle(READY)?
@@ -173,7 +173,78 @@ test "malformed diagnostic hints cannot supply a replacement or suppress a genui
     let _ = app.handle(FIX)?
     let stale = app.handle(request)?
     assert std.json.Cursor.new(stale[0]).field("result")?.decode<Vec<heme.CodeActionResult>>()?.is_empty()
-    let old_client = server()
+    let old_client = server()?
     let first = old_client.handle(INIT)?
     assert std.json.Cursor.new(first[0]).field("result")?.field("capabilities")?.get_field("codeActionProvider")?.is_none()
+}
+
+test "only an editor with annotations gets a description, and no editor has to confirm a Quick Fix" {
+    let uri = "untitled:preview"
+    let text = "1. A lamp.\r\n2. A “💡” base.\r\n3. A shade of claim 9."
+    for profile in [heme.TestProfile.Standard, heme.TestProfile.Modern] {
+        for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+            let c = heme.TestClient.with_options(move server()?, move heme.TestOptions { profile, encoding })?
+            assert c.capabilities().code_actions is .Some(options) && options.kinds == ["quickfix"]
+            c.open(uri, US_LANGUAGE, text)?
+            let selected = c.diagnostics(uri).get()?.diagnostics[0].range
+            let choices = c.code_actions(uri, selected)?.get()?
+            assert choices.len() == 2
+            let choice = choices[1]
+            assert !choice.edit.needs_confirmation() && choice.is_preferred.is_none()
+            assert choice.edit.changes.len() == 1 && choice.edit.resources.is_empty()
+            let change = choice.edit.changes[0]
+            if profile == .Modern {
+                assert !choice.edit.is_text_only() && change.edits.is_empty() && change.annotated.len() == 1
+                let item = change.annotated[0]
+                assert item.edit.range == selected && item.edit.new_text == "2"
+                assert item.annotation.label == "Change claim reference" && !item.annotation.needs_confirmation
+                assert item.annotation.description == .Some(choice.title.clone())
+            } else {
+                assert choice.edit.is_text_only() && change.annotated.is_empty()
+                assert change.edits.len() == 1 && change.edits[0].range == selected && change.edits[0].new_text == "2"
+            }
+            c.apply_action(choice)?
+            assert c.workspace().documents.get(uri).get()?.text() == text.replace("claim 9", "claim 2")
+            assert c.diagnostics(uri).get()?.diagnostics.is_empty()
+            c.shutdown()?
+        }
+    }
+    let bare = heme.TestClient.with_options(move server()?, move heme.TestOptions { profile: .Minimal })?
+    assert bare.capabilities().code_actions.is_none()
+    bare.shutdown()?
+}
+
+test "Quick Fix annotation description omits the menu omitted-count suffix" {
+    let c = heme.TestClient.with_options(move server()?, move heme.TestOptions { profile: .Modern })?
+    let uri = "untitled:omitted"
+    let text = "1. A lamp.\n2. A base.\n3. A lens.\n4. A shade.\n5. A ring.\n6. A kit of claim 9."
+    c.open(uri, US_LANGUAGE, text)?
+    let selected = c.diagnostics(uri).get()?.diagnostics[0].range
+    let choices = c.code_actions(uri, selected)?.get()?
+    assert choices.len() == 4
+    assert choices[3].title == "Change reference to Claim 4 — A shade. (1 omitted)"
+    let item = choices[3].edit.changes[0].annotated[0]
+    assert item.annotation.description == .Some("Change reference to Claim 4 — A shade.")
+    assert item.annotation.description is .Some(desc) && !desc.contains("omitted")
+    c.shutdown()?
+}
+
+@derive(Copy, std.Json)
+priv struct UnversionedEdits { @std.Json(rename: "documentChanges") document_changes: bool = false }
+
+@derive(Copy, std.Json)
+priv struct EditPatch { @std.Json(rename: "workspaceEdit") workspace_edit: UnversionedEdits = UnversionedEdits {} }
+
+test "an editor without versioned edits gets no reference repair and keeps its warning" {
+    let options = heme.TestOptions {}
+    options.patch_capability_group(.Workspace, EditPatch {})?
+    let c = heme.TestClient.with_options(move server()?, move options)?
+    let uri = "untitled:unversioned"
+    c.open(uri, US_LANGUAGE, "1. A lamp.\n2. A shade of claim 9.")?
+    let warnings = c.diagnostics(uri).get()?.diagnostics.clone()
+    assert warnings.len() == 1
+    if c.capabilities().code_actions.is_some() {
+        assert (c.code_actions(uri, warnings[0].range)? ?? []).is_empty()
+    }
+    c.shutdown()?
 }

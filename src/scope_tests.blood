@@ -1,7 +1,7 @@
 namespace uspatentls
 
 test "a conflicting filename or foreign language cannot acquire an index on open, change or reopen" {
-    let client = heme.TestClient.new(move server())?
+    let client = heme.TestClient.new(move server()?)?
     let source = "1. A lamp.\n2. A lamp of claim 9."
     let draft = snapshot(source.clone(), .Utf16, 1)
     let range = parse(draft).links[0].first.range
@@ -35,7 +35,7 @@ test "a conflicting filename or foreign language cannot acquire an index on open
 }
 
 test "explicit US mode supports neutral names without using a filename as permission to parse" {
-    let client = heme.TestClient.new(move server())?
+    let client = heme.TestClient.new(move server()?)?
     for uri in ["untitled:Untitled-1", "file:///new", "file:///scratch.txt", "file:///lamp.uspat",
         "file:///notes.jppat.txt", "file:///light.uspat?other=.jppat", "file:///test%20folder/測定.txt"] {
         client.open(uri, US_LANGUAGE, "1. A lamp.\n2. 💡 A lamp of claim 9.")?
@@ -55,7 +55,7 @@ test "explicit US mode supports neutral names without using a filename as permis
 }
 
 test "raw didOpen does not use another language even with a US filename or matching claims" {
-    let app = server()
+    let app = server()?
     let _ = app.handle(INIT)?
     let _ = app.handle(READY)?
     for wrong in [true, false] {
@@ -70,7 +70,7 @@ test "raw didOpen does not use another language even with a US filename or match
 }
 
 test "a valid US didOpen takes effect on the same URI after an ignored wrong-mode didOpen" {
-    let app = server()
+    let app = server()?
     let _ = app.handle(INIT)?
     let _ = app.handle(READY)?
     let uri = "file:///lamp.uspat"

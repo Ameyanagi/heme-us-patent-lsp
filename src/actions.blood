@@ -3,7 +3,7 @@ namespace uspatentls
 priv fn quick_fixes(mut session: Session, ctx: heme.Context, selection: heme.Range, request: heme.CodeActionContext,
     mut _client: heme.Client)
     -> heme.Answer<Vec<heme.CodeAction>> {
-    if !request.allows("quickfix") { return .Value([]) }
+    if !request.allows("quickfix") || !ctx.supports_action_edits() { return .Value([]) }
     let doc = ctx.document
     let .Some(draft) = session.drafts.get_view(doc.uri()) else { return .Value([]) }
     // A client's diagnostic hints may be stale or from another extension.
@@ -11,10 +11,15 @@ priv fn quick_fixes(mut session: Session, ctx: heme.Context, selection: heme.Ran
     let choices = repair_candidates(doc, draft, selection)
     let actions: Vec<heme.CodeAction> = []
     for choice in move choices {
+        // The note only describes the change in an edit preview. The editor
+        // never has to ask, and Heme omits the note where it is unsupported.
+        let note = heme.ChangeAnnotation { label: "Change claim reference", description: .Some(move choice.description) }
+        let edit = heme.WorkspaceEdit.new()
+        edit.add_annotated(doc, move [move choice.edit], note)
         actions.push(heme.CodeAction {
             title: move choice.title
             diagnostics: [move choice.warning]
-            edit: doc.edits(move [move choice.edit])
+            edit: move edit
             is_preferred: false
         })
     }

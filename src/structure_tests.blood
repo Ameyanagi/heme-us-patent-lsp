@@ -1,0 +1,214 @@
+namespace uspatentls
+
+priv const LAYOUT: str = "# Fictional draft.\r\n# “💧” marks the inlet.\r\nTitle\r\n\r\nDetailed Description\r\n[0001] A plate.\r\n\r\nEmbodiment A\r\nThe coating thickness is 20 µm.\r\nA tray.\r\n\r\nComparative Example 1: A tray.\r\nThe coating thickness is 1.5 mm.\r\n\r\nWhat is claimed is:\r\n1. A lamp,\r\n   with a base.\r\n// Check this.\r\n// And this.\r\n2. The lamp of claim 1.\r\n\r\nAbstract\r\nA lamp.\r\n\r\n"
+
+priv fn fold_lines(folds: Vec<heme.FoldingRange>) -> Vec<(u64, u64)> {
+    let lines: Vec<(u64, u64)> = []
+    for fold in folds { lines.push((fold.start_line, fold.end_line)) }
+    lines
+}
+
+@derive(Copy, std.Json)
+priv struct FoldLimits {
+    @std.Json(rename: "lineFoldingOnly") line_only: bool = true
+    @std.Json(rename: "rangeLimit") limit: u64 = 3
+}
+
+@derive(std.Json)
+priv struct FoldKinds { @std.Json(rename: "valueSet") values: Vec<str> = ["region"] }
+
+@derive(std.Json)
+priv struct FoldNoComments { @std.Json(rename: "foldingRangeKind") kinds: FoldKinds = FoldKinds {} }
+
+@derive(Copy, std.Json)
+priv struct LimitPatch { @std.Json(rename: "foldingRange") folding: FoldLimits = FoldLimits {} }
+
+@derive(std.Json)
+priv struct KindPatch { @std.Json(rename: "foldingRange") folding: FoldNoComments = FoldNoComments {} }
+
+test "sections, cases, multiline claims and comment blocks fold in that order" {
+    for profile in [heme.TestProfile.Minimal, heme.TestProfile.Standard, heme.TestProfile.Modern] {
+        for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+            let c = heme.TestClient.with_options(move server()?, move heme.TestOptions { profile, encoding })?
+            let uri = "untitled:layout"
+            c.open(uri, US_LANGUAGE, LAYOUT)?
+            let folds = c.folding_range(uri)?.get()?
+            assert fold_lines(folds) == [(4, 12), (14, 19), (21, 22), (7, 9), (11, 12), (15, 16), (0, 1), (17, 18)]
+            for i in 0..folds.len() {
+                assert folds[i].kind == if i >= 6 { .Some(.Comment) } else { .None }
+                assert folds[i].start_character.is_none() && folds[i].end_character.is_none()
+            }
+            c.shutdown()?
+        }
+    }
+}
+
+test "folding respects whole lines, the editor's limit and its supported kinds" {
+    let limited = heme.TestOptions { profile: .Modern }
+    limited.patch_capability_group(.TextDocument, LimitPatch {})?
+    let c = heme.TestClient.with_options(move server()?, move limited)?
+    c.open("untitled:layout", US_LANGUAGE, LAYOUT)?
+    assert fold_lines(c.folding_range("untitled:layout")?.get()?) == [(4, 12), (14, 19), (21, 22)]
+    c.shutdown()?
+    let plain = heme.TestOptions { profile: .Modern }
+    plain.patch_capability_group(.TextDocument, KindPatch {})?
+    let d = heme.TestClient.with_options(move server()?, move plain)?
+    d.open("untitled:layout", US_LANGUAGE, LAYOUT)?
+    let folds = d.folding_range("untitled:layout")?.get()?
+    assert folds.len() == 8
+    for fold in folds { assert fold.kind.is_none() }
+    d.shutdown()?
+}
+
+test "folds skip single lines, repeated ranges, screw sizes and drafts that are excluded or closed" {
+    let c = heme.TestClient.new(move server()?)?
+    let uri = "untitled:folds"
+    c.open(uri, US_LANGUAGE, "")?
+    assert c.folding_range(uri)?.get()?.is_empty()
+    let none: Vec<(u64, u64)> = []
+    for text in ["1. A lamp.\n2. A lamp of claim 1.", "Claims", "Claims\n\n\n", "# One\n\n# Two"] {
+        c.replace(uri, text)?
+        assert fold_lines(c.folding_range(uri)?.get()?) == none
+    }
+    let cases: Vec<(str, Vec<(u64, u64)>)> = [("Claims: 1. A lamp,\n  with a base.", [(0, 1)]), ("Claims: 1. A lamp,\n  with a base.\n2. A cap.", [(0, 2), (0, 1)]),
+        ("1. A kit with a\n   #8 screw and a\n   #9 screw.", [(0, 2)]),
+        ("Claims 1–3 (canceled)\n4. A lamp,\n  with a base.\nClaim 5 (canceled)", [(1, 2)])]
+    for (text, expected) in cases {
+        c.replace(uri, text)?
+        assert fold_lines(c.folding_range(uri)?.get()?) == expected
+    }
+    c.close(uri)?
+    assert c.folding_range(uri)?.is_none()
+    c.open("file:///lamp.jppat", US_LANGUAGE, LAYOUT)?
+    assert c.folding_range("file:///lamp.jppat")?.is_none()
+    assert c.selection_range("file:///lamp.jppat", [heme.Position { line: 0, character: 0 }])?.is_none()
+    c.shutdown()?
+}
+
+// Read every step back as text, so each boundary is checked in the
+// negotiated encoding and against the words a drafter would see. A broken
+// bar separates the steps.
+priv fn steps(doc: heme.Document, item: heme.SelectionRange) -> Option<str> from {} {
+    let result = ""
+    let ranges: Vec<heme.Range> = [item.range]
+    for parent in item.parents { ranges.push(parent) }
+    for range in ranges {
+        let start = doc.offset_at(range.start)?
+        let end = doc.offset_at(range.end)?
+        if !result.is_empty() || range != item.range { result.push("¦") }
+        result.push(doc.text()[start..end])
+    }
+    .Some(result)
+}
+
+test "a selection grows from a number through its citation, line, claim and section" {
+    let text = "Title\r\nWhat is claimed is:\r\n1. A “💡” lamp.\r\n4. The “💡—lamp” of claims 1–3, wherein\r\n   it is lit. // note\r\n\r\nAbstract\r\nA lamp."
+    let claim = "4. The “💡—lamp” of claims 1–3, wherein\r\n   it is lit. // note"
+    let section_text = "What is claimed is:\r\n1. A “💡” lamp.\r\n$claim"
+    let line = "4. The “💡—lamp” of claims 1–3, wherein"
+    for profile in [heme.TestProfile.Minimal, heme.TestProfile.Modern] {
+        for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+            let c = heme.TestClient.with_options(move server()?, move heme.TestOptions { profile, encoding })?
+            let uri = "untitled:grow"
+            c.open(uri, US_LANGUAGE, text)?
+            let doc = snapshot(text.clone(), encoding, 1)
+            let points = [c.find(uri, "3, wherein")?.start, c.find(uri, "lamp” of")?.start, c.find(uri, "lit.")?.start,
+                c.find(uri, "note")?.end, heme.Position { line: 4, character: 1 }, heme.Position { line: 5, character: 0 },
+                c.find(uri, "Title")?.start]
+            let items = c.selection_range(uri, points)?.get()?
+            assert items.len() == points.len()
+            assert steps(doc, items[0]).get()? == "3¦1–3¦claims 1–3¦${line}¦${claim}¦${section_text}¦${text}"
+            assert steps(doc, items[1]).get()? == "lamp¦${line}¦${claim}¦${section_text}¦${text}"
+            assert steps(doc, items[2]).get()? == "lit¦it is lit.¦it is lit. // note¦${claim}¦${section_text}¦${text}"
+            assert steps(doc, items[3]).get()? == "note¦it is lit. // note¦${claim}¦${section_text}¦${text}"
+            assert steps(doc, items[4]).get()? == "   it is lit. // note¦${claim}¦${section_text}¦${text}"
+            assert steps(doc, items[5]).get()? == text
+            assert steps(doc, items[6]).get()? == "Title¦${text}"
+            c.shutdown()?
+        }
+    }
+}
+
+test "a selection grows through a measurement or material to its example and section" {
+    let example = "Example 1\nThe coating thickness is 1.5 µm. The plate material is stainless steel."
+    let list = "For example, the plate material may be copper or stainless steel"
+    let intro = "[0001] The coating thickness is 1–2 µm, preferably 1.2–1.8 µm. $list."
+    let body = "Description\n$intro\n$example"
+    let text = "$body\nClaims\n1. A plate."
+    for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+        let c = heme.TestClient.with_options(move server()?, move heme.TestOptions { encoding })?
+        let uri = "untitled:value"
+        c.open(uri, US_LANGUAGE, text)?
+        let doc = snapshot(text.clone(), encoding, 1)
+        let line = "The coating thickness is 1.5 µm. The plate material is stainless steel."
+        let items = c.selection_range(uri, [c.find(uri, "1.5")?.end, c.find_nth(uri, "µm", 1)?.end, c.find(uri, "copper")?.start,
+            c.find_nth(uri, "steel", 1)?.start, c.find(uri, "Example 1")?.start])?.get()?
+        assert steps(doc, items[0]).get()? == "1.5¦1.5 µm¦The coating thickness is 1.5 µm¦${line}¦${example}¦${body}¦${text}"
+        assert steps(doc, items[1]).get()? == "µm¦1.2–1.8 µm¦preferably 1.2–1.8 µm¦${intro}¦${body}¦${text}"
+        assert steps(doc, items[2]).get()? == "copper¦${list}¦${intro}¦${body}¦${text}"
+        assert steps(doc, items[3]).get()? == "steel¦stainless steel¦${line}¦${example}¦${body}¦${text}"
+        assert steps(doc, items[4]).get()? == "Example¦Example 1¦${example}¦${body}¦${text}"
+        c.shutdown()?
+    }
+}
+
+test "a wrapped citation and a claim beside its section label still nest" {
+    let c = heme.TestClient.new(move server()?)?
+    let uri = "untitled:wrap"
+    let claim = "1. A lamp of claims 2 through\n  3."
+    let text = "What is claimed is: $claim"
+    c.open(uri, US_LANGUAGE, text)?
+    let doc = snapshot(text.clone(), .Utf16, 1)
+    let items = c.selection_range(uri, [c.find(uri, "3.")?.start, c.find(uri, "lamp")?.start, c.find(uri, "What")?.start])?.get()?
+    assert steps(doc, items[0]).get()? == "3¦2 through\n  3¦claims 2 through\n  3¦${claim}¦${text}"
+    assert steps(doc, items[1]).get()? == "lamp¦1. A lamp of claims 2 through¦${claim}¦${text}"
+    assert steps(doc, items[2]).get()? == "What¦What is claimed is: 1. A lamp of claims 2 through¦${text}"
+    c.replace(uri, "")?
+    let origin = heme.Position { line: 0, character: 0 }
+    let blank = c.selection_range(uri, [origin, origin])?.get()?
+    assert blank.len() == 2 && blank[0] == heme.SelectionRange.at(origin) && blank[1] == blank[0]
+    c.shutdown()?
+}
+
+test "folds, selections, highlights and dependencies stay valid at any caret and after any edit" (seed: u64, mut t: std.Tape) {
+    let encoding: heme.Encoding = match t.pick(3) { 0 => .Utf8, 1 => .Utf16, _ => .Utf32 }
+    let c = heme.TestClient.with_options(move server()?, move heme.TestOptions { encoding })?
+    let uri = "untitled:$seed"
+    let text = if t.pick(2) == 0 { LAYOUT.clone() } else { COATINGS.clone() }
+    c.open(uri, US_LANGUAGE, text)?
+    let pieces = ["", "\n", "\r", "\r\n", "claims 1–3", "2. ", "1. A 💧 lid of claim 2.\n", "Claims: ", "Abstract\n", "µm", "“", "—",
+        "// ", "# note\n# note\n", "Example 2\n", "１２. ", " or 9", "even more preferably 1–2 µm, ", "For example, the plate material may be tin or zinc."]
+    for _ in 0..4 {
+        let start = text.floor_char_boundary(t.pick(text.len() + 1))
+        let end = text.floor_char_boundary(std.num.min(start + t.pick(20), text.len()))
+        text = "${text[..start]}${pieces[t.pick(pieces.len())]}${text[end..]}"
+        c.replace(uri, text)?
+        let doc = snapshot(text.clone(), encoding, 1)
+        // position_at refuses the gap inside CRLF. Heme validates each reply.
+        let .Some(point) = doc.position_at(text.floor_char_boundary(t.pick(text.len() + 1))) else { continue }
+        let folds = c.folding_range(uri)?.get()?
+        for fold in folds { assert fold.start_line < fold.end_line }
+        let grown = c.selection_range(uri, [point])?.get()?[0].clone()
+        let whole = doc.range(0, text.len()).get()?
+        assert grown.range.touches(point)
+        assert if grown.parents.is_empty() { grown.range == whole } else { grown.parents[grown.parents.len() - 1] == whole }
+        let marks = c.document_highlight(uri, point)?
+        let places = c.references(uri, position: point, include_declaration: true)?
+        assert marks.is_some() == places.is_some()
+        assert marks is .None || marks.get()?.len() == places.get()?.len()
+        let hints = c.inlay_hint(uri, whole)?.get()?
+        for hint in hints { assert whole.touches(hint.position) }
+        let items = c.prepare_call_hierarchy(uri, point)? ?? []
+        for item in items {
+            // Each edge must appear with the same citations from both ends.
+            for call in c.outgoing_calls(item)?.get()? {
+                let back = c.incoming_calls(call.callee)?.get()?
+                let found = for edge in back {
+                    if edge.caller.selection_range == item.selection_range { break edge.from_ranges == call.from_ranges }
+                } else { false }
+                assert found
+            }
+        }
+    }
+    c.shutdown()?
+}

@@ -7,6 +7,8 @@ const manifest = require('./package.json')
 const run = (name, ...args) => vscode.commands.executeCommand(`vscode.execute${name}Provider`, ...args)
 const diagnostics = doc => vscode.languages.getDiagnostics(doc.uri)
 const codeOf = warning => warning.code?.value ?? warning.code
+const targetUri = loc => loc.targetUri ?? loc.uri
+const targetRange = loc => loc.targetSelectionRange ?? loc.range
 
 async function waitFor(check, message) {
   for (let attempt = 0; attempt < 150; attempt++) {
@@ -92,7 +94,9 @@ async function exerciseQuickFix(doc, warning, outline) {
   const target = outline[1].selectionRange
   const definitions = await run('Definition', doc.uri, range.start)
   assert.equal(definitions.length, 1)
-  assert.ok(definitions[0].range.isEqual(target) && definitions[0].uri.toString() === doc.uri.toString())
+  assert.ok(targetRange(definitions[0]).isEqual(target) && targetUri(definitions[0]).toString() === doc.uri.toString())
+  assert.ok(definitions[0].targetRange?.isEqual(outline[1].range))
+  assert.ok(definitions[0].originSelectionRange?.isEqual(range))
   const uses = await run('Reference', doc.uri, target.start)
   assert.ok(uses.some(loc => loc.range.isEqual(range) && loc.uri.toString() === doc.uri.toString()))
   assert.ok(uses.some(loc => doc.getText(loc.range) === sample.range))
@@ -102,6 +106,41 @@ async function exerciseQuickFix(doc, warning, outline) {
   await waitFor(() => diagnostics(doc).length === 1 && diagnostics(doc)[0].range.isEqual(range) &&
     diagnostics(doc)[0].message === warning.message, 'One Undo should restore the exact warning')
   assert.equal(codeOf(diagnostics(doc)[0]), 'missing-claim')
+}
+
+async function exerciseStructure(doc) {
+  const { uri } = doc
+  const command = (name, ...args) => vscode.commands.executeCommand(`vscode.${name}`, ...args)
+  const outline = await run('DocumentSymbol', uri)
+  const lines = outline.map(symbol => symbol.range)
+  const folds = await run('FoldingRange', uri)
+  const folded = (start, end) => folds.some(fold => fold.start === start && fold.end === end)
+  for (const { start, end } of lines.slice(0, 4)) assert.ok(folded(start.line, end.line), `Claim on line ${start.line}`)
+  assert.ok(folded(doc.positionAt(doc.getText().indexOf('What is claimed')).line, lines[4].end.line))
+
+  const second = outline[1].selectionRange
+  const marks = await command('executeDocumentHighlights', uri, second.start)
+  assert.deepEqual(marks.map(mark => [doc.getText(mark.range), mark.kind]), [
+    ['2', vscode.DocumentHighlightKind.Write], [sample.range, vscode.DocumentHighlightKind.Read]
+  ])
+
+  const interval = passage(doc, sample.range)
+  const [selection] = await run('SelectionRange', uri, [interval.end])
+  const steps = []
+  for (let step = selection; step; step = step.parent) steps.push(doc.getText(step.range))
+  assert.ok(steps.includes(sample.range) && steps.includes(`claims ${sample.range}`))
+  assert.ok(steps.includes(doc.getText(lines[3])) && steps.at(-1) === doc.getText())
+
+  const [item] = await command('prepareCallHierarchy', uri, second.start)
+  assert.equal(item.name, sample.second)
+  assert.ok(item.selectionRange.isEqual(second))
+  const incoming = await command('provideIncomingCalls', item)
+  assert.deepEqual(incoming.map(call => call.from.name), ['Claim 4'])
+  assert.ok(incoming[0].fromRanges[0].isEqual(interval))
+  const [kit] = await command('prepareCallHierarchy', uri, outline[3].selectionRange.start)
+  const outgoing = await command('provideOutgoingCalls', kit)
+  assert.deepEqual(outgoing.map(call => call.to.name), ['Claim 1', 'Claim 2', 'Claim 3'])
+  assert.ok(outgoing.every(call => call.to.uri.toString() === uri.toString()))
 }
 
 async function exercise(doc) {
@@ -124,6 +163,7 @@ async function exercise(doc) {
   assert.ok(outline[0].detail.includes(sample.preview))
   assert.ok(outline[0].range.end.line > outline[0].range.start.line)
   assert.equal(doc.getText(outline[4].selectionRange), sample.last)
+  await exerciseStructure(doc)
   await exerciseQuickFix(doc, warning, outline)
   const start = doc.getText().indexOf(sample.first)
   assert.ok(start >= 0)
@@ -137,8 +177,9 @@ async function exercise(doc) {
     assert.ok(hovers.some(h => h.contents.some(item => item.value.replaceAll('&nbsp;', ' ').includes(sample.preview))))
     const definitions = await run('Definition', uri, caret)
     assert.equal(definitions.length, 1)
-    assert.equal(definitions[0].uri.toString(), uri.toString())
-    assert.ok(definitions[0].range.isEqual(outline[0].selectionRange))
+    assert.equal(targetUri(definitions[0]).toString(), uri.toString())
+    assert.ok(targetRange(definitions[0]).isEqual(outline[0].selectionRange))
+    assert.ok(definitions[0].targetRange?.isEqual(outline[0].range))
   }
   const heading = outline[1].selectionRange
   for (const caret of [heading.start, heading.end]) {
@@ -156,7 +197,7 @@ async function exercise(doc) {
   assert.ok(replace.start.isEqual(warning.range.start) && replace.isEmpty)
   assert.equal(item.insertText, sample.repair)
   await edit(replace, item.insertText)
-  assert.ok((await run('Definition', uri, warning.range.start))[0].range.isEqual(outline[1].selectionRange))
+  assert.ok(targetRange((await run('Definition', uri, warning.range.start))[0]).isEqual(outline[1].selectionRange))
 
   await edit(outline[4].selectionRange, sample.repair)
   await waitFor(() => diagnostics(doc).some(d => codeOf(d) === 'duplicate-claim'), 'Expected a duplicate heading warning')
@@ -194,7 +235,7 @@ async function exerciseCompletionBeforeProse(doc, edit) {
   assert.equal(doc.getText(), lead + '1 ' + tail)
   const definitions = await run('Definition', doc.uri, point)
   assert.equal(definitions.length, 1)
-  assert.equal(definitions[0].range.start.line, 0)
+  assert.equal(targetRange(definitions[0]).start.line, 0)
 }
 
 async function exerciseNumberedSteps(doc, edit) {
@@ -225,7 +266,7 @@ async function exerciseNumberedSteps(doc, edit) {
   assert.ok(item)
   assert.equal(doc.getText(item.range?.replacing ?? item.range), '2')
   const defs = await run('Definition', doc.uri, middle)
-  assert.ok(defs[0].range.isEqual(symbols[1].selectionRange))
+  assert.ok(targetRange(defs[0]).isEqual(symbols[1].selectionRange))
 }
 
 async function exerciseRangeRepair(doc, edit) {
@@ -259,7 +300,7 @@ async function exerciseRangeRepair(doc, edit) {
   assert.ok(previews.some(h => h.contents.some(item => item.value.replaceAll('&nbsp;', ' ').includes(lens))))
   const defs = await run('Definition', doc.uri, interval.end)
   assert.equal(defs.length, 1)
-  assert.ok(defs[0].range.isEqual(outline[2].selectionRange))
+  assert.ok(targetRange(defs[0]).isEqual(outline[2].selectionRange))
   const middle = await run('Reference', doc.uri, outline[1].selectionRange.start)
   assert.ok(middle.some(loc => loc.range.isEqual(interval)))
   const last = await run('Reference', doc.uri, outline[2].selectionRange.start)
@@ -305,7 +346,7 @@ async function exerciseWrappedLinks(doc, edit) {
   const wrapped = new vscode.Position(6, 4)
   const definitions = await run('Definition', doc.uri, wrapped)
   assert.equal(definitions.length, 1)
-  assert.ok(definitions[0].range.isEqual(symbols[1].selectionRange))
+  assert.ok(targetRange(definitions[0]).isEqual(symbols[1].selectionRange))
   const choices = await run('CompletionItem', doc.uri, wrapped)
   assert.ok(choices.items.some(i => i.label === sample.second && i.insertText === sample.repair))
 }
@@ -532,12 +573,32 @@ async function exerciseSpecification(extension, folder, fromCommand) {
   }
   const base = passage(doc, 'at least 10 µm and less than 30 µm')
   assert.match(await hoverText(doc, base), /at excluded upper bound/)
+  const mm = passage(doc, '0.028 mm')
   const example = passage(doc, '18000 nm')
+  const whole = new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length))
+  const labelText = hint => typeof hint.label === 'string' ? hint.label : hint.label.map(part => part.value).join('')
+  const hints = await run('InlayHint', uri, whole)
+  assert.equal(hints.length, 2)
+  assert.equal(labelText(hints[0]), '= 28 µm')
+  assert.ok(hints[0].position.isEqual(mm.end) && hints[0].paddingLeft)
+  assert.ok(Array.isArray(hints[0].label) && hints[0].label[0].location?.range.isEqual(base))
+  assert.equal(labelText(hints[1]), '= 18 µm')
+  assert.ok(hints[1].position.isEqual(example.end) && hints[1].paddingLeft)
+  assert.ok(Array.isArray(hints[1].label) && hints[1].label[0].location?.range.isEqual(base))
+  const onlyNm = await run('InlayHint', uri, example)
+  assert.equal(onlyNm.length, 1)
+  assert.equal(labelText(onlyNm[0]), '= 18 µm')
+  assert.equal((await run('InlayHint', uri, base)).length, 0)
+  const measureMarks = await vscode.commands.executeCommand('vscode.executeDocumentHighlights', uri, example.start)
+  assert.equal(measureMarks.filter(mark => mark.kind === vscode.DocumentHighlightKind.Write).length, 1)
+  assert.equal(measureMarks.filter(mark => mark.kind === vscode.DocumentHighlightKind.Read).length, 9)
   const definitions = await run('Definition', uri, example.start)
   assert.equal(definitions.length, 1)
-  assert.ok(definitions[0].range.isEqual(base))
+  assert.ok(targetRange(definitions[0]).isEqual(base))
+  assert.ok(definitions[0].originSelectionRange?.isEqual(example))
+  assert.ok(definitions[0].targetRange?.contains(base))
   const enclosing = passage(doc, '15 to 22 µm inclusive')
-  assert.ok((await run('Definition', uri, focus.start))[0].range.isEqual(enclosing))
+  assert.ok(targetRange((await run('Definition', uri, focus.start))[0]).isEqual(enclosing))
   const refs = await run('Reference', uri, focus.start)
   assert.equal(refs.length, 10)
   assert.ok(refs.some(item => item.range.isEqual(example)))
@@ -563,18 +624,22 @@ async function exerciseSpecification(extension, folder, fromCommand) {
     assert.ok(list.includes(fragment), fragment + ' missing from ' + list)
   }
   const copper = passage(doc, 'copper')
+  const copperMarks = await vscode.commands.executeCommand('vscode.executeDocumentHighlights', uri, copper.start)
+  assert.equal(copperMarks.filter(mark => mark.kind === vscode.DocumentHighlightKind.Write).length, 1)
+  assert.equal(copperMarks.filter(mark => mark.kind === vscode.DocumentHighlightKind.Read).length, 2)
   const matches = await run('Definition', uri, copper.start)
   assert.equal(matches.length, 2)
   for (const match of matches) {
-    assert.equal(doc.getText(match.range), 'copper')
-    assert.ok(match.range.start.isAfter(copper.start))
-    const [source] = await run('Definition', uri, match.range.start)
-    assert.ok(source.range.isEqual(copper))
+    assert.equal(doc.getText(targetRange(match)), 'copper')
+    assert.ok(targetRange(match).start.isAfter(copper.start))
+    assert.ok(match.originSelectionRange?.isEqual(copper))
+    const [source] = await run('Definition', uri, targetRange(match).start)
+    assert.ok(targetRange(source).isEqual(copper))
   }
   assert.equal((await run('Reference', uri, cue.start)).length, 10)
   const titanium = passage(doc, 'titanium')
   assert.equal((await run('Definition', uri, titanium.start)).length, 0)
-  assert.ok(await editor.edit(b => b.replace(matches[0].range, 'titanium')))
+  assert.ok(await editor.edit(b => b.replace(targetRange(matches[0]), 'titanium')))
   assert.equal((await run('Definition', uri, titanium.start)).length, 1)
   assert.doesNotMatch(await hoverText(doc, titanium), /listed only/)
   await vscode.commands.executeCommand('undo')
@@ -584,7 +649,7 @@ async function exerciseSpecification(extension, folder, fromCommand) {
   await exerciseWording(editor, original, 'even more preferably', 'even more pre')
   await exerciseWording(editor, original, 'For example', 'For ex')
   const claimNumber = passage(doc, 'of claim 1').end.translate(0, -1)
-  assert.ok((await run('Definition', uri, claimNumber))[0].range.isEqual(symbols[6].selectionRange))
+  assert.ok(targetRange((await run('Definition', uri, claimNumber))[0]).isEqual(symbols[6].selectionRange))
   const numbers = await run('CompletionItem', uri, claimNumber)
   assert.ok(numbers.items.some(item => item.label === 'Claim 1'))
   assert.ok(numbers.items.every(item => item.detail !== 'Specification wording'))
@@ -657,6 +722,7 @@ exports.run = async () => {
   assert.deepEqual(await fixes(mismatched, new vscode.Range(number, number.translate(0, 1))), [])
   assert.equal((await run('Definition', mismatched.uri, new vscode.Position(0, 0)))?.length ?? 0, 0)
   assert.equal((await run('Reference', mismatched.uri, new vscode.Position(0, 0)))?.length ?? 0, 0)
+  assert.equal((await run('InlayHint', mismatched.uri, new vscode.Range(0, 0, 0, 0)))?.length ?? 0, 0)
   await vscode.languages.setTextDocumentLanguage(mismatched, 'plaintext')
   checkDefaults(doc)
   await exercise(doc)

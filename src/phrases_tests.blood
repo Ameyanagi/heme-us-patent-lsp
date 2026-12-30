@@ -69,7 +69,7 @@ test "wording applies as one edit in a mixed draft and leaves ordinary claim com
     let lead = "Detailed Description\nThe coating thickness is 10–30 µm, preferably 12–25 µm, more preferably 15–22 µm,\n    and "
     let tail = " 17 to 20 µm.\nWhat is claimed is:\n1. A tray.\n2. A tray of claim "
     let text = "${lead}even more pre$tail"
-    let c = heme.TestClient.new(move server())?
+    let c = heme.TestClient.new(move server()?)?
     c.open(uri, US_LANGUAGE, text)?
     let doc = c.workspace().documents.get(uri).get()?
     let pos = doc.position_at(lead.len() + "even more pre".len()).get()?
@@ -99,7 +99,7 @@ priv fn same_places(a: Option<Vec<heme.Location>>, b: Option<Vec<heme.Location>>
 test "specification edits at any boundary match a fresh session and stay queryable" (_seed: u64, mut t: std.Tape) {
     let text = "${MATERIALS}\r\n${COATINGS}"
     let uri = "untitled:cuts"
-    let c = heme.TestClient.new(move server())?
+    let c = heme.TestClient.new(move server()?)?
     c.open(uri, US_LANGUAGE, text)?
     for _ in 0..3 {
         let doc = c.workspace().documents.get(uri).get()?
@@ -111,7 +111,7 @@ test "specification edits at any boundary match a fresh session and stay queryab
         let word = ["", "\r\n", ", ", "even more pre", "Example 1:", "Claims\r\n", "µ", "30"][t.pick(8)]
         c.change(uri, move [heme.TextEdit { range, new_text: word.clone() }])?
         let next = c.workspace().documents.get(uri).get()?.text().to_owned()
-        let fresh = heme.TestClient.new(move server())?
+        let fresh = heme.TestClient.new(move server()?)?
         fresh.open(uri, US_LANGUAGE, next)?
         let pos = range.start
         let notes = c.diagnostics(uri).get()?.diagnostics

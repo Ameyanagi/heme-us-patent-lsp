@@ -1,0 +1,33 @@
+namespace uspatentls
+
+// Show exact unit conversions only where an example or embodiment value
+// uses a different length unit from its governing base range. Never annotate
+// same-unit values or claim references.
+priv fn unit_hints(mut session: Session, ctx: heme.Context, requested: heme.Range, mut _client: heme.Client)
+    -> heme.Answer<Vec<heme.InlayHint>> {
+    let doc = ctx.document
+    let .Some(draft) = session.drafts.get_view(doc.uri()) else { return .Empty }
+    let hints: Vec<heme.InlayHint> = []
+    for entry in draft.spec.entries {
+        let .Point(point) = entry.value else { continue }
+        let pos = entry.range.end
+        if !requested.touches(pos) { continue }
+        let .Some(base_index) = governing_base(draft.spec, entry) else { continue }
+        let base = draft.spec.entries[base_index]
+        let .Interval(bounds) = base.value else { continue }
+        if point.unit == bounds.lower.unit || point.unit == bounds.upper.unit { continue }
+        let .Some(converted) = in_range_unit(point, bounds) else { continue }
+        let note = "${entry.field} · ${measurement_caption(base)} (${base.raw}, line ${base.range.start.line + 1})"
+        let part = heme.InlayHintLabelPart {
+            value: "= $converted"
+            location: .Some(doc.location(base.range))
+        }
+        hints.push(heme.InlayHint {
+            position: pos
+            label: .Parts([move part])
+            tooltip: .Some(.Text(note))
+            padding_left: .Some(true)
+        })
+    }
+    .Value(move hints)
+}

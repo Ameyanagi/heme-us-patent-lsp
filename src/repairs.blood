@@ -2,7 +2,7 @@ namespace uspatentls
 
 // Each choice replaces one complete token. The caller must supply the
 // current document and its matching, already diagnosed index.
-priv struct Repair { title: str, edit: heme.TextEdit, warning: heme.Diagnostic }
+priv struct Repair { title: str, description: str, edit: heme.TextEdit, warning: heme.Diagnostic }
 priv const MAX_REPAIRS: u64 = 4
 
 priv fn selected_missing(draft: Draft, selection: heme.Range) -> Option<Mark> {
@@ -183,13 +183,14 @@ priv fn repair_candidates(doc: heme.Document, draft: Draft, selection: heme.Rang
         let id = draft.claims[i].heading.id
         let name = label(id)
         let snippet = repair_excerpt(draft, shown, i)
-        let title = "Change reference to $name — $snippet"
+        let description = "Change reference to $name — $snippet"
+        let title = description.clone()
         if omitted > 0 && result.len() + 1 == shown.len() {
             title.push(" ($omitted omitted)")
         }
         let edit = heme.TextEdit { range: mark.range, new_text: digits(id, wide) }
         let warning = missing_warning(mark, .Some(source.heading.id))
-        result.push(Repair { title, edit, warning })
+        result.push(Repair { title, description, edit, warning })
     }
     result
 }

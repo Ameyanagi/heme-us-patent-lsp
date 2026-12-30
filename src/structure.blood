@@ -1,0 +1,201 @@
+namespace uspatentls
+
+// A section heading and its text, up to the last nonblank line before the
+// next section. Embodiments and examples stay inside their section.
+@derive(Copy)
+priv struct Area { line: u64, start: u64, last: u64 }
+
+priv fn areas(doc: heme.Document) -> Vec<Area> {
+    let result: Vec<Area> = []
+    for i in 0..doc.line_count() {
+        let .Some(line) = doc.line(i) else { continue }
+        let start = spaces(line, 0)
+        if start == line.len() { continue }
+        let s: view str = line[..comment_start(line)]
+        let opens = start < s.len() && match section(s[start..trimmed_end(s)]) {
+            .Claims(_) | .Specification | .Other => true,
+            _ => false,
+        }
+        if opens { result.push(Area { line: i, start, last: i }) }
+        else if !result.is_empty() { result[result.len() - 1].last = i }
+    }
+    result
+}
+
+priv fn area_at(parts: Vec<Area>, line: u64) -> Option<Area> {
+    let after = std.slice.partition_point(parts, |part| { part.line <= line })
+    if after == 0 || parts[after - 1].last < line { return .None }
+    .Some(parts[after - 1])
+}
+
+priv fn comment_line(doc: heme.Document, line: u64) -> bool {
+    let .Some(s) = doc.line(line) else { return false }
+    let start = spaces(s, 0)
+    start < s.len() && comment_start(s) == start
+}
+
+priv fn add_fold(mut folds: Vec<heme.FoldingRange>, first: u64, last: u64) {
+    if first < last { folds.push(heme.FoldingRange.lines(first, last)) }
+}
+
+// Whole-line folds suit every editor. Heme keeps the first ones under an
+// editor's limit, so list sections before cases, claims and comments.
+priv fn fold_draft(doc: heme.Document, draft: Draft) -> Vec<heme.FoldingRange> {
+    let result: Vec<heme.FoldingRange> = []
+    let parts = areas(doc)
+    for part in parts { add_fold(mut result, part.line, part.last) }
+    for part in draft.spec.sections {
+        if part.role != .Description { add_fold(mut result, part.block.start.line, part.block.end.line) }
+    }
+    for claim in draft.claims {
+        let first = claim.block.start.line
+        let last = claim.block.end.line
+        // "Claims: 1. A lamp" can open a section and its only claim at once.
+        if area_at(parts, first) is .Some(part) && part.line == first && part.last == last { continue }
+        add_fold(mut result, first, last)
+    }
+    let line: u64 = 0
+    while line < doc.line_count() {
+        let first = line
+        while comment_line(doc, line) { line += 1 }
+        if line > first + 1 {
+            let fold = heme.FoldingRange.lines(first, line - 1)
+            fold.kind = .Some(.Comment)
+            result.push(move fold)
+        }
+        if line == first { line += 1 }
+    }
+    result
+}
+
+// Heme drops an unsupported kind and applies the editor's range limit.
+priv fn folds(mut session: Session, ctx: heme.Context, _support: heme.FoldingSupport, mut _client: heme.Client)
+    -> heme.Answer<Vec<heme.FoldingRange>> {
+    let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
+    .Value(fold_draft(ctx.document, draft))
+}
+
+// Letters, digits and signs such as µ form a token. A point joins it only
+// between digits, so 1.5 is one number and "claim 1." ends before the point.
+priv fn token_part(s: str, at: u64) -> bool {
+    let c = std.text.decode_char(s, at).c
+    if c == '.' { return at > 0 && digit(s, s.floor_char_boundary(at - 1)).is_some() && digit(s, at + 1).is_some() }
+    c == '_' || std.text.is_alphanumeric(c)
+}
+
+priv fn token_at(s: str, at: u64) -> (u64, u64) {
+    let start = at
+    while start > 0 {
+        let previous = s.floor_char_boundary(start - 1)
+        if !token_part(s, previous) { break }
+        start = previous
+    }
+    let end = at
+    while end < s.len() && token_part(s, end) { end += std.text.scalar_len(s.byte(end)) }
+    (start, end)
+}
+
+// Offer each step once. A step that does not enclose the previous one, such
+// as the line under a citation that wraps, is left out.
+priv fn grow(mut item: heme.SelectionRange, step: heme.Range) {
+    let count = item.parents.len()
+    let inner = if count == 0 { item.range } else { item.parents[count - 1] }
+    if step == inner || !step.contains_range(inner) { return }
+    if count == 0 && inner.start == inner.end { item.range = step }
+    else { let _ = item.push_parent(step) }
+}
+
+priv fn grow_citation(doc: heme.Document, draft: Draft, point: heme.Position, mut item: heme.SelectionRange) {
+    let after = std.slice.partition_point(draft.links, |link| { link.first.range.start.at_or_before(point) })
+    if after == 0 { return }
+    let whole = span(draft.links[after - 1])
+    if !whole.touches(point) { return }
+    grow(mut item, whole)
+    let .Some(s) = doc.line(whole.start.line) else { return }
+    let .Some(prefix) = doc.line_prefix(whole.start) else { return }
+    for word in ["claims", "claim"] {
+        let .Some(at) = word_before(s, prefix.len(), word) else { continue }
+        let .Some(keyword) = doc.line_range(whole.start.line, at, prefix.len()) else { return }
+        grow(mut item, heme.Range { start: keyword.start, end: whole.end })
+        return
+    }
+}
+
+priv fn grow_statement(spec: Specification, point: heme.Position, mut item: heme.SelectionRange) {
+    if measure_at(spec.entries, point) is .Some(i) {
+        if spec.entries[i].range.touches(point) { grow(mut item, spec.entries[i].range) }
+        grow(mut item, spec.entries[i].hit)
+    }
+    if choice_hit(spec.alternatives, point) is .Some(pick) { grow(mut item, pick.range) }
+    let next = std.slice.partition_point(spec.alternatives.groups, |group| { group.range.start.at_or_before(point) })
+    if next > 0 && spec.alternatives.groups[next - 1].range.touches(point) {
+        grow(mut item, spec.alternatives.groups[next - 1].range)
+    }
+}
+
+// Include a trailing comment, so the last line always fits its claim.
+priv fn whole_lines(doc: heme.Document, start: heme.Position, last: u64) -> Option<heme.Range> {
+    let s = doc.line(last)?
+    .Some(heme.Range { start, end: doc.line_range(last, 0, trimmed_end(s))?.end })
+}
+
+priv fn enclosing_claim(doc: heme.Document, draft: Draft, point: heme.Position) -> Option<heme.Range> {
+    let after = std.slice.partition_point(draft.claims, |claim| { claim.block.start.at_or_before(point) })
+    if after == 0 { return .None }
+    let block = draft.claims[after - 1].block
+    let range = whole_lines(doc, block.start, block.end.line)?
+    if range.touches(point) { .Some(range) } else { .None }
+}
+
+priv fn enclosing_case(doc: heme.Document, spec: Specification, point: heme.Position) -> Option<heme.Range> {
+    let after = std.slice.partition_point(spec.sections, |part| { part.block.start.at_or_before(point) })
+    if after == 0 || spec.sections[after - 1].role == .Description { return .None }
+    let block = spec.sections[after - 1].block
+    let range = whole_lines(doc, block.start, block.end.line)?
+    if range.touches(point) { .Some(range) } else { .None }
+}
+
+priv fn grow_line(doc: heme.Document, point: heme.Position, inside: Option<heme.Range>, mut item: heme.SelectionRange) {
+    let .Some(s) = doc.line(point.line) else { return }
+    let from = spaces(s, 0)
+    let to = trimmed_end(s)
+    if from < to {
+        for end in [trimmed_end(s[..comment_start(s)]), to] {
+            if end <= from { continue }
+            let .Some(text) = doc.line_range(point.line, from, end) else { continue }
+            // In "What is claimed is: 1. A lamp" the claim starts midway.
+            if inside is .Some(outer) && text.contains(outer.start) { text.start = outer.start }
+            grow(mut item, text)
+        }
+    }
+    // Only a caret in the indentation still needs the surrounding spaces.
+    let .Some(full) = doc.line_range(point.line, 0, s.len()) else { return }
+    if item.range.start == item.range.end { grow(mut item, full) }
+}
+
+priv fn expand_selection(doc: heme.Document, draft: Draft, parts: Vec<Area>, point: heme.Position) -> heme.SelectionRange {
+    let item = heme.SelectionRange.at(point)
+    if doc.line(point.line) is .Some(s) && doc.line_prefix(point) is .Some(prefix) {
+        let (start, end) = token_at(s, prefix.len())
+        if doc.line_range(point.line, start, end) is .Some(word) { grow(mut item, word) }
+    }
+    grow_citation(doc, draft, point, mut item)
+    grow_statement(draft.spec, point, mut item)
+    let claim = enclosing_claim(doc, draft, point)
+    let inside = if claim.is_some() { claim } else { enclosing_case(doc, draft.spec, point) }
+    grow_line(doc, point, inside, mut item)
+    if inside is .Some(range) { grow(mut item, range) }
+    if area_at(parts, point.line) is .Some(part) && doc.line_range(part.line, part.start, part.start) is .Some(head) &&
+        whole_lines(doc, head.start, part.last) is .Some(range) { grow(mut item, range) }
+    if doc.range(0, doc.text().len()) is .Some(all) { grow(mut item, all) }
+    item
+}
+
+priv fn expand_selections(mut session: Session, ctx: heme.Context, points: [heme.Position], mut _client: heme.Client)
+    -> heme.Answer<Vec<heme.SelectionRange>> {
+    let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
+    let parts = areas(ctx.document)
+    let result: Vec<heme.SelectionRange> = []
+    for point in points { result.push(expand_selection(ctx.document, draft, parts, point)) }
+    .Value(result)
+}

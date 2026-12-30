@@ -8,6 +8,7 @@ priv struct Choice {
     source: str
     role: MeasureRole
     range: heme.Range
+    hit: heme.Range
 }
 
 @derive(Copy)
@@ -71,7 +72,7 @@ priv fn choice_list(mut cursor: heme.PositionCursor, origin: u64, s: str, begin:
         let value = choice_name(s[start..stop])?
         for prior in rows { if prior.value == value { return .None } }
         let range = cursor.range(origin + start, origin + stop)?
-        rows.push(Choice { field: field.clone(), value, source: "", role: .Description, range })
+        rows.push(Choice { field: field.clone(), value, source: "", role: .Description, range, hit: range })
         if end == s.len() {
             if !final || rows.len() < 2 { return .None }
             return .Some(rows)
@@ -99,12 +100,16 @@ priv fn record_choices(mut cursor: heme.PositionCursor, origin: u64, s: str, rol
         let .Some(rows) = choice_list(mut cursor, origin, s, begin, field) else { return }
         let .Some(range) = cursor.range(origin, origin + s.len()) else { return }
         let first = data.sites.len()
-        for row in move rows { data.sites.push(move row) }
+        for row in move rows {
+            row.hit = range
+            data.sites.push(move row)
+        }
         data.groups.push(ChoiceGroup { first, after: data.sites.len(), range })
     } else {
         let .Some(value) = choice_name(s[begin..]) else { return }
+        let .Some(hit) = cursor.range(origin, origin + s.len()) else { return }
         let .Some(range) = cursor.range(origin + begin, origin + s.len()) else { return }
-        data.sites.push(Choice { field: field.clone(), value, source: source.clone(), role, range })
+        data.sites.push(Choice { field: field.clone(), value, source: source.clone(), role, range, hit })
     }
 }
 
@@ -145,37 +150,64 @@ priv fn choice_hover(data: Illustrations, pos: heme.Position) -> Option<heme.Hov
     let pick = choice_hit(data, pos)?
     let first = data.sites[pick.first]
     let text = "${first.field} · listed alternatives"
+    let md = "**${escape_markdown(first.field)}** · listed alternatives"
     if first.source.is_empty() {
+        md.push("\n")
         for i in pick.first..pick.after {
             let item = data.sites[i]
-            text.push("\n${item.value} · ${choice_summary(data, item)}")
+            let summary = choice_summary(data, item)
+            text.push("\n${item.value} · $summary")
+            md.push("\n- **${escape_markdown(item.value)}** · ${escape_markdown(summary)}")
         }
     } else {
         let listed = for site in data.sites {
             if site.source.is_empty() && matches_choice(first, site) {
-                text = "${first.field} · ${first.value} · ${first.source}\nListed on line ${site.range.start.line + 1}."
+                let line = site.range.start.line + 1
+                text = "${first.field} · ${first.value} · ${first.source}\nListed on line $line."
+                md = "**${escape_markdown(first.field)}** · **${escape_markdown(first.value)}** · ${escape_markdown(first.source)}\n\nListed on line $line."
                 break true
             }
         } else { false }
         if !listed { return .None }
     }
     text.push("\n\nOnly explicit matches in this draft are shown.")
-    .Some(heme.Hover { text, range: .Some(pick.range) })
+    md.push("\n\n*Only explicit matches in this draft are shown.*")
+    .Some(heme.Hover { text, markdown: .Some(md), range: .Some(pick.range) })
 }
 
 priv fn choice_locations(data: Illustrations, doc: heme.Document, pos: heme.Position,
-    definitions: bool, include: bool) -> Option<Vec<heme.Location>> from {} {
+    include: bool) -> Option<Vec<heme.Location>> from {} {
     let pick = choice_hit(data, pos)?
     let listing = data.sites[pick.first].source.is_empty()
     let result: Vec<heme.Location> = []
     let linked = listing
     for site in data.sites {
         let printed = site.source.is_empty()
-        if definitions && listing == printed { continue }
         for i in pick.first..pick.after {
             if !matches_choice(data.sites[i], site) { continue }
             if printed { linked = true }
-            if definitions || include || !printed { result.push(doc.location(site.range)) }
+            if include || !printed { result.push(doc.location(site.range)) }
+            break
+        }
+    }
+    if !linked { return .None }
+    .Some(move result)
+}
+
+priv fn choice_links(data: Illustrations, doc: heme.Document, pos: heme.Position) -> Option<Vec<heme.LocationLink>> from {} {
+    let pick = choice_hit(data, pos)?
+    let listing = data.sites[pick.first].source.is_empty()
+    let result: Vec<heme.LocationLink> = []
+    let linked = listing
+    for site in data.sites {
+        let printed = site.source.is_empty()
+        if listing == printed { continue }
+        for i in pick.first..pick.after {
+            if !matches_choice(data.sites[i], site) { continue }
+            if printed { linked = true }
+            let link = doc.location_link(site.hit, site.range)
+            link.origin_selection_range = .Some(pick.range)
+            result.push(move link)
             break
         }
     }

@@ -1,0 +1,57 @@
+namespace uspatentls
+
+// Mark the same places that Find All References lists, in this draft only.
+// Defining sites (base ranges and "For example" listings) use Write; uses,
+// example values, nested preferred ranges and claim ranges use Read.
+priv fn choice_highlights(data: Illustrations, pos: heme.Position) -> Option<Vec<heme.DocumentHighlight>> from {} {
+    let pick = choice_hit(data, pos)?
+    let listing = data.sites[pick.first].source.is_empty()
+    let marks: Vec<heme.DocumentHighlight> = []
+    let linked = listing
+    for site in data.sites {
+        let printed = site.source.is_empty()
+        for i in pick.first..pick.after {
+            if !matches_choice(data.sites[i], site) { continue }
+            if printed { linked = true }
+            let kind: heme.DocumentHighlightKind = if printed { .Write } else { .Read }
+            marks.push(heme.DocumentHighlight { range: site.range, kind: .Some(kind) })
+            break
+        }
+    }
+    if !linked { return .None }
+    .Some(move marks)
+}
+
+priv fn measure_highlights(entries: Vec<MeasureEntry>, pos: heme.Position) -> Option<Vec<heme.DocumentHighlight>> from {} {
+    let focus = measure_at(entries, pos)?
+    let item = entries[focus]
+    let marks: Vec<heme.DocumentHighlight> = []
+    for other in entries {
+        if !same_field(item, other) { continue }
+        let kind: heme.DocumentHighlightKind = if is_base_range(other) { .Write } else { .Read }
+        marks.push(heme.DocumentHighlight { range: other.range, kind: .Some(kind) })
+    }
+    .Some(move marks)
+}
+
+// A duplicate number highlights every heading that could be meant. A range
+// that only implies the number is marked in full, as in the references list.
+priv fn claim_marks(draft: Draft, id: u64) -> Vec<heme.DocumentHighlight> {
+    let marks: Vec<heme.DocumentHighlight> = []
+    for claim in draft.claims {
+        if claim.heading.id == id { marks.push(heme.DocumentHighlight { range: claim.heading.range, kind: .Some(.Write) }) }
+    }
+    for link in draft.links {
+        if mention(link, id) is .Some(range) { marks.push(heme.DocumentHighlight { range, kind: .Some(.Read) }) }
+    }
+    marks
+}
+
+priv fn highlights(mut session: Session, ctx: heme.Context, pos: heme.Position, mut _client: heme.Client)
+    -> heme.Answer<Vec<heme.DocumentHighlight>> {
+    let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
+    if choice_highlights(draft.spec.alternatives, pos) is .Some(found) { return .Value(move found) }
+    if measure_highlights(draft.spec.entries, pos) is .Some(found) { return .Value(move found) }
+    let .Some(mark) = target(draft, pos) else { return .Empty }
+    .Value(claim_marks(draft, mark.id))
+}
