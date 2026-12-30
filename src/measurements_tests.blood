@@ -1,0 +1,162 @@
+namespace uspatentls
+
+priv const COATINGS: str = "Detailed Description\r\n[0001] 💧 on the tray marks the inlet. The coating thickness is at least 10 µm and less than 30 µm,\r\n    preferably 12 to 25 µm inclusive, more preferably 15–22 µm inclusive,\r\n    even more preferably 17 to 20 µm inclusive.\r\nEmbodiment A\r\nThe coating thickness is 20 µm.\r\nExample 1\r\nThe coating thickness is 12 µm.\r\nAlternative Example 2\r\nThe coating thickness is 18000 nm.\r\nComparative Example 1\r\nThe coating thickness is 30 µm.\r\nClaims\r\n1. A plate.\r\n2. The plate of claim 1, wherein the coating thickness is at least 10 and less than 30 µm."
+
+test "a preference points to its parent and each example shows exact comparisons in all encodings" {
+    for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+        let c = heme.TestClient.with_options(move server(), move heme.TestOptions { encoding })?
+        let uri = "untitled:collector"
+        c.open(uri, US_LANGUAGE, COATINGS)?
+        assert c.diagnostics(uri).get()?.diagnostics.is_empty()
+        let doc = c.workspace().documents.get(uri).get()?
+        let base = doc.position_at(COATINGS.find("at least 10 µm")?).get()?
+        let middle = doc.position_at(COATINGS.find("15–22 µm")?).get()?
+        let fine = doc.position_at(COATINGS.find("even more preferably")?).get()?
+        let point = doc.position_at(COATINGS.find("18000 nm")?).get()?
+        let ref = doc.position_at(COATINGS.find("claim 1")? + 6).get()?
+        let summary = c.hover(uri, base)?.get()?.contents.value
+        assert summary.contains("Comparative Example 1") && summary.contains("excluded upper")
+        let detail = c.hover(uri, fine)?.get()?.contents.value
+        assert detail.contains("even more preferably") && detail.contains("15–22 µm inclusive")
+        assert detail.contains("Embodiment A") && detail.contains("Example 1") && detail.contains("Claim 2")
+        assert detail.contains("18000 nm") && detail.contains("18 µm") && detail.contains("inside")
+        assert detail.contains("Alternative Example 2")
+        let lookup = c.hover(uri, point)?.get()?.contents.value
+        assert lookup.contains("17 to 20 µm inclusive") && lookup.contains("inside")
+        let origin = c.definition(uri, point)?.get()?
+        assert origin.len() == 1 && origin[0].range.start == base
+        let parent = c.definition(uri, fine)?.get()?
+        assert parent.len() == 1 && parent[0].range.start == middle
+        assert c.references(uri, fine, true)?.get()?.len() == 9
+        assert c.references(uri, point, false)?.get()?.len() == 8
+        let symbols = c.symbols(uri)?.get()?
+        assert symbols.len() == 7 && symbols[0].name == "Detailed Description" && symbols[0].range.end.line == 3
+        assert symbols[3].name == "Alternative Example 2" && symbols[4].name == "Comparative Example 1"
+        assert symbols[5].name == "Claim 1" && symbols[6].name == "Claim 2"
+        assert c.definition(uri, ref)?.get()?[0].range == symbols[5].selection_range
+        assert c.completion(uri, ref)?.get()?.items[0].label == "Claim 1"
+        c.shutdown()?
+    }
+}
+
+test "editing only the enclosing preference creates a linked warning without numerical fixes and undo clears it" {
+    let c = heme.TestClient.new(move server())?
+    let uri = "file:///collector.uspat"
+    c.open(uri, US_LANGUAGE, COATINGS)?
+    let doc = c.workspace().documents.get(uri).get()?
+    let at = COATINGS.find("22 µm")?
+    let edit = doc.range(at, at + 2).get()?
+    let child = COATINGS.find("17 to 20")?
+    let span = doc.range(child, child + "17 to 20 µm inclusive".len()).get()?
+    c.change(uri, move [heme.TextEdit { range: edit, new_text: "19" }])?
+    let report = c.diagnostics(uri).get()?
+    assert report.version == .Some(2) && report.diagnostics.len() == 1
+    let warning = report.diagnostics[0]
+    assert warning.range == span && warning.severity == .Warning && warning.code == .Some("preference-range")
+    assert warning.source == .Some("heme-us-patent") && warning.message.contains("upper") && warning.message.contains("15–19")
+    assert warning.related_information.len() == 1 && warning.related_information[0].location.range.contains(edit.start)
+    assert c.code_actions(uri, span)?.get()?.is_empty()
+    c.change(uri, move [heme.TextEdit { range: edit, new_text: "22" }])?
+    assert c.diagnostics(uri).get()?.diagnostics.is_empty()
+    c.close(uri)?
+    assert c.hover(uri, span.start)?.is_none()
+    c.shutdown()?
+}
+
+priv fn reviewed(move text: str) -> Draft from {} {
+    let doc = snapshot(move text, .Utf16, 1)
+    let draft = parse(doc)
+    let _ = findings(mut draft, doc)
+    draft
+}
+
+test "ranges keep their subject, heading and intended label through wrapping and explicit alternatives" {
+    let draft = reviewed("DETAILED DESCRIPTION OF THE INVENTION:\n[0012] The dry coating thickness ranges from 10 µm to 30 µm.\nPreferably, the dry coating thickness is 12–25 µm;\nmore preferably 15–22 µm, and even more preferably 17–20 µm.\nAlternative Embodiment B: The dry coating thickness may be 50 to 80 µm.\nExample 1: Dry coating thickness: 18 µm.\nAlternative example 2: Dry coating thickness: 28 um.\nComparative example A: The dry coating thickness is 30 μm.\nNotes\nThe dry coating thickness is 45 µm.")
+    let items = draft.spec.entries
+    assert items.len() == 8 && draft.spec.sections.len() == 5
+    for i in 0..4 { assert items[i].tier == i && items[i].field == "dry coating thickness" }
+    for i in 1..4 { assert items[i].parent == .Some(i - 1) }
+    assert items[4].role == .Embodiment && items[4].tier == 0 && items[4].parent.is_none()
+    assert items[5].role == .Example && items[6].role == .Alternative && items[7].role == .Comparative
+    let detail = measure_hover(items, items[0].range.start).get()?
+    assert detail.text.contains("endpoint inclusion unspecified")
+}
+
+test "qualified examples stay distinct from descriptive ranges even without numbered headings" {
+    let draft = reviewed("Specification\nIn one embodiment, the pitch is 2–4 mm. For example, the pitch is 3 mm.\nIn an alternative example, the pitch is 5 mm.\nIn a comparative example, the pitch is 7 mm.\nIn an alternative embodiment, the pitch is 12–18 mm.")
+    let entries = draft.spec.entries
+    assert entries.len() == 5
+    assert entries[0].role == .Embodiment && entries[1].role == .Example
+    assert entries[2].role == .Alternative && entries[3].role == .Comparative && entries[4].role == .Embodiment
+    let hover = measure_hover(entries, entries[0].range.start).get()?
+    assert hover.text.contains("Alternative example") && hover.text.contains("above range")
+}
+
+test "a fresh heading, paragraph, annotation, qualifier or unrelated property breaks a preference chain" {
+    let c = heme.TestClient.new(move server())?
+    let uri = "untitled:description"
+    c.open(uri, US_LANGUAGE, "Specification")?
+    for text in ["The coating thickness is about 10–30 µm, preferably 31–33 µm.",
+        "The width is 1–2 mm, preferably 20–30 °C.",
+        "The width is 1–2 mm. Preferably, the depth is 20–30 mm.",
+        "The width is 1–2 mm, more preferably 20–30 mm.",
+        "The width is 1–2 mm, preferably about 1–2 mm, more preferably 20–30 mm.",
+        "The width is 1–2 mm.\n\nPreferably 20–30 mm.",
+        "The width is 1–2 mm.\n[0002] Preferably 20–30 mm.",
+        "The width is 1–2 mm.\n# comment\nPreferably 20–30 mm.",
+        "The width is 1–2 mm. // Preferably 20–30 mm.\nPreferably 20–30 mm.",
+        "The width is 1–2 mm. The base may be aluminum. Preferably 20–30 mm.",
+        "The width is 1–2 mm.\nAlternative Embodiment 2\nPreferably 20–30 mm.",
+        "The width is 1–2 mm.\nComparative example 1\nThe width is 20 mm.",
+        "The width is 1–2 mm.\nClaims\n1. The tray has a width, preferably 20–30 mm.",
+        "The width is 1–2 mm.\nAbstract\nThe width is 10–5 mm.",
+        "The width is at least 10 mm and less than 30 mm, preferably 11–30 mm."] {
+        c.replace(uri, "Detailed Description\n$text")?
+        assert c.diagnostics(uri).get()?.diagnostics.is_empty()
+    }
+    c.shutdown()?
+}
+
+test "malformed, approximate, negated and unsupported values never become partial exact measurements" {
+    for text in ["1,200 nm", "1 200 nm", "0.2–0.3 mm", "0.3 mm or less", "approximately 18 µm", "18 ±2 µm",
+        "18 µm to within 1 µm", "18 µm or 20 µm", "18 µm, more or less", "18–20 µm", "18 µm²", "15°C", "18",
+        "18 µm thick", "18 mg", "1e3 nm", "1/2 mm", "18.5.1 mm", "not 17 µm", "3 mm (nominal)"] {
+        let draft = reviewed("Detailed Description\nExample 1\nThe coating thickness is $text.")
+        assert draft.spec.entries.is_empty()
+    }
+    for section_name in ["Abstract", "Background", "Notes", "References", "Claims", "Remarks", ""] {
+        let draft = reviewed("$section_name\nThe thickness is 30 to 10 µm.\nExample 1\nThe thickness is 15 µm.")
+        assert draft.spec.entries.is_empty() && draft.spec.sections.is_empty()
+    }
+}
+
+test "only equal property names and compatible units share ranges, definitions or examples" {
+    let text = "Specification\nThe coating thickness is 12–24 µm. The dry coating thickness is 4–8 µm.\nThe concentration is 3–5 wt%.\nExample 1\nCoating thickness: 15 µm. Dry coating thickness: 3000 nm.\nConcentration: 5 mol%."
+    let doc = snapshot(text.clone(), .Utf16, 1)
+    let spec = reviewed(text).spec
+    assert spec.entries.len() == 6
+    let point = spec.entries[3].range.start
+    let ranges = measure_locations(spec.entries, doc, point, true, false).get()?
+    assert ranges.len() == 1 && ranges[0].range == spec.entries[0].range
+    let content = measure_hover(spec.entries, point).get()?.text
+    assert content.contains("12–24 µm") && !content.contains("4–8 µm")
+    assert measure_locations(spec.entries, doc, spec.entries[5].range.end, true, false).get()?.is_empty()
+}
+
+test "only explicit empty intervals and demonstrably non-nested edges warn and no numeric actions exist" {
+    let c = heme.TestClient.new(move server())?
+    let uri = "untitled:edge"
+    c.open(uri, US_LANGUAGE, "Description")?
+    for (input, code) in [("at least 10 and less than 10 µm", "empty-measure-range"), ("0.02 mm to 15000 nm", "empty-measure-range"),
+        ("at least 10 and less than 20 µm, preferably 12–20 µm inclusive", "preference-range"),
+        ("10 to 30 µm; preferably 8–20 µm", "preference-range"), ("10–20 µm, preferably 8–23 µm", "preference-range")] {
+        c.replace(uri, "Description\nThe thickness is $input.\nClaims\n1. A tray.\n2. A tray of claim 9.")?
+        let notes = c.diagnostics(uri).get()?.diagnostics
+        assert notes.len() == 2 && notes[0].code == .Some("missing-claim") && notes[1].code == .Some(code.clone())
+        let number = notes[1].range
+        let claim = notes[0].range
+        assert c.code_actions(uri, number)?.get()?.is_empty()
+        assert c.code_actions(uri, claim)?.get()?.len() == 1
+    }
+    c.shutdown()?
+}

@@ -1,0 +1,170 @@
+namespace uspatentls
+
+priv fn quantity_relation(interval: str, value: str) -> Relation fails { std.NotFound } {
+    let bounds = parse_measure_range(interval)
+    let point = parse_quantity(value)
+    assert bounds.is_some()
+    assert point.is_some()
+    classify_quantity(bounds.get()?, point.get()?)
+}
+
+priv fn quantity_nesting(outer: str, inner: str) -> Nesting fails { std.NotFound } {
+    let a = parse_measure_range(outer)
+    let b = parse_measure_range(inner)
+    assert a.is_some()
+    assert b.is_some()
+    compare_ranges(a.get()?, b.get()?)
+}
+
+test "quantity compares explicitly open and closed limits without rounding" {
+    for text in ["at least 10 µm and less than 30 µm", "At least 10, but less than 30 um",
+        "not less than 10000 nm and below 0.03 mm", "AT LEAST １０ μｍ AND LESS THAN ３０ μｍ"] {
+        assert quantity_relation(text, "9999.999999999999999 nm")? == .Below
+        assert quantity_relation(text, "0.01 mm")? == .Inside
+        assert quantity_relation(text, "２９．９９９９９９９９９９９９９９９９９ｕｍ")? == .Inside
+        assert quantity_relation(text, "0.0300 mm")? == .OpenUpper
+        assert quantity_relation(text, "30000.00000000000001 nm")? == .Above
+        assert quantity_relation(text, "12%")? == .Incompatible
+    }
+    assert quantity_relation("greater than 1 mm and no more than ２ mm", "1000 μm")? == .OpenLower
+    assert quantity_relation("more than −10 °C and at most -5 °C", "-5 °C")? == .Inside
+    assert quantity_relation("−10 °C to less than -5 °C", "-5 °C")? == .OpenUpper
+    assert quantity_relation("0 to 0 mm inclusive", "-0.000000000000000001 mm")? == .Below
+    assert quantity_relation("0 to 0 mm inclusive", "-0.00 nm")? == .Inside
+    assert quantity_relation("0 to 0 mm inclusive", "+0.000000000000000001 mm")? == .Above
+    assert quantity_relation("9007199254740992-9007199254740994 nm", "9007199254740993 nm")? == .Inside
+    assert quantity_relation("9999999999999999998–9999999999999999999 mm inclusive", "9999999999999999999mm")? == .Inside
+}
+
+test "quantity plain ranges leave endpoint inclusion open to the writer" {
+    for interval in ["from 10 µm to 30 µm", "10–30 μm", "10-30 µm", "between 10 and 30 um"] {
+        assert quantity_relation(interval, "10 µm")? == .UncertainEndpoint
+        assert quantity_relation(interval, "30000 nm")? == .UncertainEndpoint
+        assert quantity_relation(interval, "18000 nm")? == .Inside
+        assert quantity_relation("$interval, inclusive", "10 µm")? == .Inside
+        assert quantity_relation("$interval exclusive", "30 µm")? == .OpenUpper
+    }
+    // A shared final unit applies to both bounds.
+    assert quantity_relation("10 to 0.03 mm", "0.01 mm")? == .Reversed
+    assert quantity_relation("between 20 and 20 wt%", "20 wt %")? == .UncertainEndpoint
+    assert quantity_relation("20 to 20 µm exclusive", "20 µm")? == .Reversed
+    assert quantity_relation("at least 20 and less than 20 µm", "20 µm")? == .Reversed
+}
+
+test "quantity only compares compatible units and displays exact decimal conversions" {
+    for outer in ["%", "wt%", "mol%", "°C", "µm"] {
+        for inner in ["%", "wt%", "mol%", "°C", "µm"] {
+            let range = "10 to 20 $outer"
+            let point = "15 $inner"
+            let subrange = "13–16 $inner"
+            assert quantity_relation(range, point)? == if outer == inner { .Inside } else { .Incompatible }
+            assert quantity_nesting(range, subrange)? == if outer == inner { .Within } else { .Incompatible }
+        }
+    }
+    let bounds = parse_measure_range("17 to 20 µm").get()?
+    for (source, display) in [
+        ("18000nm", "18 µm"), ("-018000.00001nm", "-18.00000001 µm"),
+        ("0.000000000000000001mm", "0.000000000000001 µm"), ("+0.01230mm", "12.3 µm"),
+        ("-0.00nm", "0 µm"), ("9999999999999999999nm", "9999999999999999.999 µm"),
+    ] {
+        assert in_range_unit(parse_quantity(source).get()?, bounds) == .Some(display.clone())
+    }
+    for source in ["18 µm", "18 μm", "18um", "18°C", "18mol%"] {
+        assert in_range_unit(parse_quantity(source).get()?, bounds).is_none()
+    }
+}
+
+test "quantity range containment respects unknown endpoints and compares the immediately preceding range" {
+    let outer = "greater than 10 µm and less than 30 µm"
+    assert quantity_nesting(outer, "10000 nm to 0.03 mm exclusive")? == .Within
+    assert quantity_nesting(outer, "0.01 mm to 20 µm inclusive")? == .LowerOutside
+    assert quantity_nesting(outer, "11 µm to 30000 nm inclusive")? == .UpperOutside
+    assert quantity_nesting(outer, "10–30 µm inclusive")? == .BothOutside
+    assert quantity_nesting(outer, "10–29 µm")? == .Uncertain
+    assert quantity_nesting(outer, "10–31 µm")? == .UpperOutside
+    assert quantity_nesting("10–30 µm", "10 to 30 µm exclusive")? == .Within
+    assert quantity_nesting("10–30 µm", "10 to 30 µm inclusive")? == .Uncertain
+    assert quantity_nesting("10–30 µm", "21–20 µm")? == .Reversed
+    assert quantity_nesting("12–25 µm", "17–20 µm")? == .Within
+    assert quantity_nesting("15–19 µm", "17–20 µm")? == .UpperOutside
+}
+
+test "quantity ignores approximations, malformed decimals, grouping and unsupported or ambiguous units" {
+    for input in ["", "12", "12. µm", "1e3 nm", "1.2.3 mm", "1 2 mm", "1,200 nm", "1 m m", "1 m", "1 MM",
+        "12 mm.", "3 mm²", "±2 µm", "- 1 mm", "-+1 nm", "1/2 mm", "1cm", "0.0000000000000000001mm",
+        "about 10 µm", "10 ± 2 µm", "3 to 4", "1mm to 10", "10 to 30 µm or more", "1to2mm", "1 mm TO2 mm",
+        "10 wt% to 20 mol%", "10 mm to 30°C", "2 mm to 1 um inclusive exclusive", "10--20 mm", "10–30–40 µm",
+        "at least 1 and 2 mm", "from 1 and 2 mm", "between 1 to 2 mm", "1–1.5 mm nominal", "below 1.2 mm",
+        "10 to about 30 µm", "at least 1 mm and less than 2 mm inclusive", "12345678901234567890–22 mm"] {
+        assert parse_quantity(input).is_none() && parse_measure_range(input).is_none()
+    }
+    for c in [0xa0u32, 0x2009u32, 0x202fu32, 0x3000u32] {
+        let space = std.text.from_scalar(c)
+        assert quantity_relation("10${space}μm to 30${space}um", "12000${space}nm")? == .Inside
+        assert parse_quantity("1${space}200 nm").is_none()
+    }
+    let long = "10 to 30 µm"
+    while long.len() < 512 { long.push(" ") }
+    assert parse_measure_range(long).is_some()
+    long.push(" ")
+    assert parse_measure_range(long).is_none()
+}
+
+// The oracle uses a grid of half-micrometer ticks. All endpoints in this
+// test are integer micrometers, so each nonempty interval has a grid point.
+priv fn quantity_interval(low: i64, high: i64, left: i64, right: i64) -> str {
+    let start = if left == 1 { "greater than" } else { "at least" }
+    let end = if right == 1 { "less than" } else { "at most" }
+    "$start ${low * 1000} nm and $end $high µm"
+}
+
+test "quantity nested ranges and samples agree with independent half-unit ticks" (seed: u64, mut t: std.Tape) {
+    let lo = t.pick(9).to_i64() - 4
+    let hi = t.pick(9).to_i64() - 4
+    let a = t.pick(9).to_i64() - 4
+    let b = t.pick(9).to_i64() - 4
+    let l = t.pick(2).to_i64()
+    let r = t.pick(2).to_i64()
+    let p = t.pick(2).to_i64()
+    let q = t.pick(2).to_i64()
+    let outer = quantity_interval(lo, hi, l, r)
+    let inner = quantity_interval(a, b, p, q)
+    let first = 2 * lo + l
+    let last = 2 * hi - r
+    let begin = 2 * a + p
+    let end = 2 * b - q
+    let nesting = if first > last || begin > end { Nesting.Reversed }
+        else if begin < first && end > last { Nesting.BothOutside }
+        else if begin < first { Nesting.LowerOutside }
+        else if end > last { Nesting.UpperOutside }
+        else { Nesting.Within }
+    assert quantity_nesting(outer, inner)? == nesting
+    let tick = match seed % 4 {
+        0 => 2 * lo,
+        1 => 2 * hi,
+        _ => t.pick(21).to_i64() - 10,
+    }
+    let expected = if first > last { Relation.Reversed }
+        else if tick < 2 * lo { Relation.Below }
+        else if tick > 2 * hi { Relation.Above }
+        else if tick < first { Relation.OpenLower }
+        else if tick > last { Relation.OpenUpper }
+        else { Relation.Inside }
+    assert quantity_relation(outer, "${tick * 500}ｎｍ")? == expected
+}
+
+test "quantity conversions preserve each written nanometer and reject added prose" (seed: u64, mut t: std.Tape) {
+    let sign = if t.pick(2) == 0 { "－" } else { "+" }
+    let width = if seed % 2 == 0 { "μｍ" } else { "mm" }
+    let number = digits(t.pick(1_000_000_000), t.pick(2) == 1)
+    let source = "$sign$numberｎｍ"
+    let interval = parse_measure_range("1 to 2 $width").get()?
+    let point = parse_quantity(source).get()?
+    let converted = in_range_unit(point, interval).get()?
+    let original = "at least $source and at most $source"
+    assert quantity_relation(original, converted)? == .Inside
+    let suffix = [" or more", " approximately", ".", "±", "e2", "μm", "–", "🧪"]
+    let extra = suffix[t.pick(suffix.len())]
+    assert parse_quantity("$source$extra").is_none()
+    assert parse_measure_range("$original$extra").is_none()
+}

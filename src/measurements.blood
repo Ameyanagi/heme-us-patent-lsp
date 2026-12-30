@@ -1,0 +1,214 @@
+namespace uspatentls
+
+@derive(Copy)
+priv enum StatedValue { Interval { bounds: MeasureRange }, Point { quantity: Quantity } }
+
+priv struct MeasureEntry {
+    field: str
+    source: str
+    role: MeasureRole
+    tier: u64
+    parent: Option<u64>
+    value: StatedValue
+    raw: str
+    range: heme.Range
+    hit: heme.Range
+}
+
+priv fn tier_name(tier: u64) -> str {
+    match tier {
+        1 => "preferably",
+        2 => "more preferably",
+        3 => "even more preferably",
+        _ => "base range",
+    }
+}
+
+priv fn level_prefix(s: str, at: u64) -> Option<(u64, u64)> {
+    let start = if folded_at(s, at, "and ") { spaces(s, at + 4) } else { at }
+    for (cue, level) in [("preferably", 1u64), ("more preferably", 2u64), ("even more preferably", 3u64)] {
+        if !folded_at(s, start, cue) { continue }
+        let end = start + cue.len()
+        if s.matches_at(end, ",") { end += 1 }
+        else if end < s.len() && !is_space(s, end) { continue }
+        return .Some((level, spaces(s, end)))
+    }
+    .None
+}
+
+priv fn unit_for_value(value: StatedValue) -> MeasureUnit {
+    match value {
+        .Point(point) => measure_family(point.unit),
+        .Interval(span) => measure_family(span.lower.unit),
+    }
+}
+
+priv fn fits_field(name: str, unit: MeasureUnit) -> bool {
+    let start = name.len()
+    while start > 0 && name.byte(start - 1) != ' ' { start -= 1 }
+    match name[start..] {
+        "width" | "length" | "depth" | "height" | "thickness" | "diameter" |
+        "spacing" | "pitch" | "radius" | "roughness" | "distance" => unit == .Nanometer,
+        "temperature" => unit == .Celsius,
+        "content" | "concentration" | "fraction" | "porosity" =>
+            unit == .Percent || unit == .WeightPercent || unit == .MolPercent,
+        _ => false,
+    }
+}
+
+// Match a short noun phrase at the start of the statement. Keep modifiers
+// such as "dry coating" but normalize the article, word spacing and case.
+priv fn measure_subject(s: str, begin: u64) -> Option<(str, u64)> from {} {
+    let at = begin
+    for article in ["the", "a", "an"] {
+        if after_word(s, at, article) is .Some(end) { at = spaces(s, end); break }
+    }
+    let field = ""
+    for _ in 0..5 {
+        if at >= s.len() || !std.text.is_ascii_alpha(s.byte(at)) { return .None }
+        let start = at
+        while at < s.len() && (std.text.is_ascii_alpha(s.byte(at)) || s.byte(at) == '-') {
+            if at - begin >= 72 { return .None }
+            at += 1
+        }
+        if s.byte(at - 1) == '-' { return .None }
+        let raw: view str = s[start..at]
+        let word = std.text.ascii_lower_str(raw.to_owned())
+        match word {
+            "if" | "no" | "not" | "without" | "and" | "or" | "the" | "about" | "approximately" |
+            "is" | "are" | "may" | "can" | "any" | "than" | "unless" | "neither" => return .None,
+            _ => (),
+        }
+        if !field.is_empty() { field.push(" ") }
+        field.push(word)
+        let next = spaces(s, at)
+        if s.matches_at(next, ":") { return .Some((field, spaces(s, next + 1))) }
+        if next == at { return .None }
+        at = next
+        for verb in ["is in the range of", "is", "may be", "can be", "ranges"] {
+            if after_word(s, at, verb) is .Some(end) { return .Some((field, spaces(s, end))) }
+        }
+    }
+    .None
+}
+
+priv fn example_phrases() -> Vec<(str, MeasureRole, str)> from {} {
+    [("in one embodiment,", MeasureRole.Embodiment, "Embodiment"),
+        ("in an alternative embodiment,", MeasureRole.Embodiment, "Alternative embodiment"),
+        ("in another embodiment,", MeasureRole.Embodiment, "Another embodiment"),
+        ("for example,", MeasureRole.Example, "Example"),
+        ("in one example,", MeasureRole.Example, "Example"),
+        ("in an alternative example,", MeasureRole.Alternative, "Alternative example"),
+        ("in a comparative example,", MeasureRole.Comparative, "Comparative example")]
+}
+
+priv fn example_lead(s: str) -> Option<(MeasureRole, str, u64)> from {} {
+    for (cue, role, source) in example_phrases() {
+        if folded_at(s, 0, cue) { return .Some((role, source.clone(), spaces(s, cue.len()))) }
+    }
+    .None
+}
+
+priv fn statement_value(raw: str, role: MeasureRole) -> Option<StatedValue> {
+    if descriptive(role) || role == .Claim {
+        if parse_measure_range(raw) is .Some(bounds) { return .Some(.Interval(bounds)) }
+    }
+    if role == .Description || role == .Claim { return .None }
+    .Some(.Point(parse_quantity(raw)?))
+}
+
+// A preference belongs only to the immediately adjacent, compatible tier.
+// A malformed clause breaks the chain instead of attaching later text to a
+// plausible but older range. No comparison crosses a heading.
+priv fn measure_clause(mut cursor: heme.PositionCursor, origin: u64, s: str, section_role: MeasureRole, source: str,
+    prior: Option<u64>, mut entries: Vec<MeasureEntry>) -> Option<u64> {
+    if s.is_empty() || s.len() > 640 { return .None }
+    let field = ""
+    let role = section_role
+    let caption = source.clone()
+    let start = 0u64
+    let tier = 0u64
+    let parent: Option<u64> = .None
+    if level_prefix(s, 0) is .Some((rank, after)) {
+        let index = prior?
+        let outer = entries[index]
+        if !descriptive(outer.role) || !(outer.value is .Interval) || rank != outer.tier + 1 { return .None }
+        tier = rank
+        field = outer.field.clone()
+        role = outer.role
+        caption = outer.source.clone()
+        parent = .Some(index)
+        start = after
+        if measure_subject(s, after) is .Some((repeated, end)) {
+            if repeated != field { return .None }
+            start = end
+        }
+    } else {
+        if descriptive(role) && example_lead(s) is .Some((qualified, name, offset)) {
+            role = qualified
+            caption = name.clone()
+            start = offset
+        }
+        let (subject, end) = measure_subject(s, start)?
+        field = move subject
+        start = end
+    }
+    let raw: view str = s[start..]
+    let value = statement_value(raw, role)?
+    let family = unit_for_value(value)
+    if !fits_field(field, family) { return .None }
+    if parent is .Some(index) && (!(value is .Interval) || unit_for_value(entries[index].value) != family) { return .None }
+    let first = cursor.at(origin)?
+    let range = cursor.range(origin + start, origin + s.len())?
+    let hit = heme.Range { start: first, end: range.end }
+    entries.push(MeasureEntry { field, source: caption, role, tier, parent, value, raw: raw.to_owned(), range, hit })
+    .Some(entries.len() - 1)
+}
+
+// Preserve the preceding complete value while the writer is typing the
+// next cue. "more pr" is a prefix, "more or less" is not.
+priv fn preference_follows(s: str, at: u64) -> bool {
+    if level_prefix(s, at).is_some() { return true }
+    let start = if folded_at(s, at, "and ") { spaces(s, at + 4) } else { at }
+    let end = start
+    while end < s.len() && (std.text.is_ascii_alpha(s.byte(end)) || s.byte(end) == ' ') {
+        if end - start > 24 { return false }
+        end += 1
+    }
+    if end < s.len() && s.byte(end) != ',' && digit(s, end).is_none() { return false }
+    let prefix: view str = s[start..end].trim_end_view()
+    if prefix.len() < 3 { return false }
+    for tier in 1..4 {
+        if folded_at(tier_name(tier), 0, prefix) { return true }
+    }
+    false
+}
+
+// Keep decimal points, grouped digits and unknown qualifiers inside the
+// clause. Only a known preference cue can split a comma-delimited range.
+priv fn measure_line(mut cursor: heme.PositionCursor, origin: u64, s: str, begin: u64, role: MeasureRole,
+    source: str, prior: Option<u64>, mut entries: Vec<MeasureEntry>, mut alternatives: Illustrations) -> Option<u64> {
+    let previous = prior
+    let start = begin
+    let i = begin
+    while i < s.len() {
+        let c = s.byte(i)
+        let stop = c == '.' && (i + 1 == s.len() || is_space(s, i + 1))
+        let comma = c == ',' && (i + 1 == s.len() || preference_follows(s, spaces(s, i + 1)))
+        if !stop && !comma && c != ';' { i += std.text.scalar_len(c); continue }
+        let piece: view str = s[start..i]
+        let clause: view str = piece[..trimmed_end(piece)]
+        previous = measure_clause(mut cursor, origin + start, clause, role, source, previous, mut entries)
+        if stop && previous.is_none() {
+            record_choices(mut cursor, origin + start, clause, role, source, mut alternatives)
+            if alternatives.sites.len() > MAX_CHOICES { return .None }
+        }
+        if role == .Claim || entries.len() > MAX_MEASUREMENTS { return .None }
+        start = spaces(s, i + 1)
+        i = start
+    }
+    if start < s.len() {
+        previous = measure_clause(mut cursor, origin + start, s[start..], role, source, previous, mut entries)
+    }
+    previous
+}

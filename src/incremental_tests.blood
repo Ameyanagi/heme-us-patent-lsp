@@ -7,7 +7,7 @@ priv fn snapshot(move text: str, encoding: heme.Encoding, version: i32) -> heme.
 // Compare all observable state, including exact preview strings, repeated
 // endpoints, duplicate maps and the diagnostic order and related locations.
 priv fn equivalent(a: Draft, b: Draft) -> bool {
-    if a.limited != b.limited || a.sectioned != b.sectioned ||
+    if a.limited != b.limited || a.sectioned != b.sectioned || a.has_specification != b.has_specification ||
         a.listing_marker != b.listing_marker || a.claims != b.claims || a.links != b.links ||
         a.first_claim.len() != b.first_claim.len() ||
         a.ambiguous.len() != b.ambiguous.len() { return false }

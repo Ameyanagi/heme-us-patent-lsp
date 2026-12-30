@@ -1,0 +1,132 @@
+namespace uspatentls
+
+// Examples are explicitly labeled design cases. Even a comparative value
+// outside every interval is never by itself a warning.
+@derive(Copy, Eq)
+priv enum MeasureRole { Description, Embodiment, Example, Alternative, Comparative, Claim }
+
+priv struct SpecSection {
+    title: str
+    role: MeasureRole
+    selection: heme.Range
+    block: heme.Range
+}
+
+priv struct Specification {
+    sections: Vec<SpecSection> = []
+    entries: Vec<MeasureEntry> = []
+    alternatives: Illustrations = Illustrations {}
+    limited: bool = false
+}
+
+priv const MAX_MEASUREMENTS: u64 = 4096
+priv const MAX_SPEC_SECTIONS: u64 = 1024
+
+priv fn descriptive(role: MeasureRole) -> bool {
+    role == .Description || role == .Embodiment
+}
+
+// An exact title or a title and a short identifier, optionally followed by
+// a colon and body. A mention of Example 1 in prose cannot open an example.
+priv fn example_title(s: str) -> Option<(MeasureRole, u64)> {
+    let limit = std.num.min(s.len(), 80)
+    let colon = std.text.find_byte_in(s, 0, limit, ':')
+    if colon == limit && limit < s.len() { return .None }
+    let end = trimmed_end(s[..colon])
+    if end == 0 { return .None }
+    let title: view str = s[..end]
+    for (head, role) in [("example", MeasureRole.Example), ("illustrative example", MeasureRole.Example),
+        ("alternative example", MeasureRole.Alternative), ("comparative example", MeasureRole.Comparative),
+        ("embodiment", MeasureRole.Embodiment), ("alternative embodiment", MeasureRole.Embodiment)] {
+        if !folded_at(title, 0, head) { continue }
+        if end == head.len() { return .Some((role, end)) }
+        let at = spaces(title, head.len())
+        if at == head.len() { continue }
+        if (at + 1 == end && std.text.is_ascii_alpha(title.byte(at))) ||
+            (number(title, at) is .Some(n) && n.end == end) { return .Some((role, end)) }
+    }
+    .None
+}
+
+priv fn begin_spec_section(doc: heme.Document, line: u64, start: u64, end: u64, role: MeasureRole,
+    mut spec: Specification) -> Option<u64> {
+    let raw = doc.line(line)?
+    let title: view str = raw[start..end]
+    let selection = doc.line_range(line, start, end)?
+    spec.sections.push(SpecSection { title: title.to_owned(), role, selection, block: selection })
+    .Some(spec.sections.len() - 1)
+}
+
+// A four-digit paragraph identifier is a boundary, not a measurement.
+priv fn paragraph_end(s: str, at: u64) -> Option<u64> {
+    if !s.matches_at(at, "[") || !s.matches_at(at + 5, "]") { return .None }
+    for i in (at + 1)..(at + 5) {
+        if !std.text.is_ascii_digit(s.byte(i)) { return .None }
+    }
+    .Some(spaces(s, at + 6))
+}
+
+// Read only an explicit terminal "wherein the <field> is <range>" in an
+// indexed claim. The claim number and its references retain their own hits.
+priv fn claim_measure_start(s: str) -> Option<u64> {
+    let .Ok(word) = try s.find_fold_from("wherein", 0) else { return .None }
+    let before = trimmed_end(s[..word])
+    if before > 0 && s.byte(before - 1) != ',' { return .None }
+    .Some(spaces(s, after_word(s, word, "wherein")?))
+}
+
+// The claim scanner already knows whether a specification heading exists.
+// Claim-only edits do not need a second scan. With a specification present,
+// rebuild the text projection from the committed snapshot, so no preference
+// can outlive an edit that changed its governing section or paragraph.
+priv fn specification(doc: heme.Document, claims: Vec<Claim>) -> Specification from {} {
+    let spec = Specification {}
+    let active: Option<u64> = .None
+    let previous: Option<u64> = .None
+    let claim: u64 = 0
+    let cursor = doc.positions()
+    for line in 0..doc.line_count() {
+        let .Some(raw) = doc.line(line) else { continue }
+        let comment = comment_start(raw)
+        let content: view str = raw[..comment]
+        let start = spaces(content, 0)
+        if start == content.len() { previous = .None; continue }
+        let s: view str = content[..trimmed_end(content)]
+        let body: view str = s[start..]
+        let kind = section(body)
+        if kind is .Specification {
+            let end = if s.ends_with(":") { trimmed_end(s[..s.len() - 1]) } else { s.len() }
+            active = begin_spec_section(doc, line, start, end, .Description, mut spec)
+            previous = .None
+        } else if !(kind is .Body) {
+            active = .None
+            previous = .None
+        } else if active.is_some() && example_title(body) is .Some((role, end)) {
+            active = begin_spec_section(doc, line, start, start + end, role, mut spec)
+            previous = .None
+            start = spaces(s, start + end)
+            if s.matches_at(start, ":") { start = spaces(s, start + 1) }
+        }
+        if spec.sections.len() > MAX_SPEC_SECTIONS { return Specification { limited: true } }
+        let origin = doc.line_start(line) ?? 0
+        if active is .Some(index) {
+            if kind is .Specification || start >= s.len() { continue }
+            if paragraph_end(s, start) is .Some(after) { start = after; previous = .None }
+            let group = spec.sections[index]
+            previous = measure_line(mut cursor, origin, s, start, group.role, group.title, previous, mut spec.entries, mut spec.alternatives)
+            if cursor.at(origin + s.len()) is .Some(end) { spec.sections[index].block.end = end }
+            if comment < raw.len() { previous = .None }
+        } else {
+            while claim < claims.len() && claims[claim].block.end.line < line { claim += 1 }
+            if claim >= claims.len() || claims[claim].block.start.line > line || claims[claim].has_status { continue }
+            if claim_measure_start(s) is .Some(at) {
+                let source = label(claims[claim].heading.id)
+                let _ = measure_line(mut cursor, origin, s, at, .Claim, source, .None, mut spec.entries, mut spec.alternatives)
+            }
+        }
+        if spec.entries.len() > MAX_MEASUREMENTS || spec.alternatives.sites.len() > MAX_CHOICES {
+            return Specification { limited: true }
+        }
+    }
+    spec
+}

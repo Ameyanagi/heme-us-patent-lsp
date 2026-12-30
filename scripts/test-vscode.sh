@@ -13,7 +13,7 @@ cleanup_profile() {
 trap cleanup_profile EXIT
 export US_PATENT_TEST_SAMPLES="$profile/samples"
 mkdir -p "$US_PATENT_TEST_SAMPLES/.vscode" "$profile/data/User" "$profile/driver" "$profile/extensions"
-cp examples/dew.uspat "$US_PATENT_TEST_SAMPLES/"
+cp examples/dew.uspat examples/collector.uspat "$US_PATENT_TEST_SAMPLES/"
 cat > "$profile/other.txt" <<'TEXT'
 1. A lamp.
 2. A lamp of claim 9.
@@ -99,9 +99,11 @@ run_profile() {
   cmp "$US_PATENT_TEST_SAMPLES/.vscode/settings.json" "$profile/workspace-settings.json"
   cmp "$US_PATENT_TEST_SAMPLES/other.txt" "$profile/other.txt"
   cmp "$US_PATENT_TEST_SAMPLES/dew.uspat" examples/dew.uspat
+  cmp "$US_PATENT_TEST_SAMPLES/collector.uspat" examples/collector.uspat
   cmp "$US_PATENT_TEST_SAMPLES/other.jppat" "$profile/other.txt"
 }
 
-# Both the filename and example command should work from a cold start.
+# A file and each example command should work from a cold start.
 run_profile language
 run_profile command
+run_profile specification

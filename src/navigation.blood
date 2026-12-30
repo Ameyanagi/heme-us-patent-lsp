@@ -1,9 +1,20 @@
 namespace uspatentls
 
+priv fn section_symbol(part: SpecSection) -> heme.DocumentSymbol from {} {
+    heme.DocumentSymbol {
+        name: part.title.clone(), kind: .Namespace, range: part.block, selection_range: part.selection
+    }
+}
+
 priv fn outline(mut session: Session, ctx: heme.Context) -> heme.Answer<Vec<heme.DocumentSymbol>> {
     let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
     let symbols: Vec<heme.DocumentSymbol> = []
+    let index: u64 = 0
     for claim in draft.claims {
+        while index < draft.spec.sections.len() && draft.spec.sections[index].block.start.at_or_before(claim.block.start) {
+            symbols.push(section_symbol(draft.spec.sections[index]))
+            index += 1
+        }
         symbols.push(heme.DocumentSymbol {
             name: label(claim.heading.id)
             kind: .Module
@@ -12,6 +23,7 @@ priv fn outline(mut session: Session, ctx: heme.Context) -> heme.Answer<Vec<heme
             detail: if claim.preview.is_empty() { .None } else { .Some(claim.preview.clone()) }
         })
     }
+    for i in index..draft.spec.sections.len() { symbols.push(section_symbol(draft.spec.sections[i])) }
     .Value(symbols)
 }
 
@@ -132,9 +144,10 @@ priv fn suggestions(doc: heme.Document, draft: Draft, point: heme.Position) -> O
     .Some(heme.CompletionList { items })
 }
 
-priv fn complete(mut session: Session, ctx: heme.Context, point: heme.Position, _trigger: heme.CompletionTrigger)
+priv fn complete(mut session: Session, ctx: heme.Context, point: heme.Position, trigger: heme.CompletionTrigger)
     -> heme.Answer<heme.CompletionList> {
     let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
-    let .Some(list) = suggestions(ctx.document, draft, point) else { return .Empty }
-    .Value(list)
+    if suggestions(ctx.document, draft, point) is .Some(list) { return .Value(move list) }
+    if english_phrases(ctx.document, draft.spec, point, trigger) is .Some(list) { return .Value(move list) }
+    .Empty
 }

@@ -1,0 +1,131 @@
+namespace uspatentls
+
+priv fn prose_choices(before: str, after: str) -> Option<heme.CompletionList> from {} {
+    let doc = snapshot("$before$after", .Utf16, 1)
+    let draft = parse(doc)
+    let _ = findings(mut draft, doc)
+    english_phrases(doc, draft.spec, doc.position_at(before.len())?, .Invoked)
+}
+
+priv fn check_words(lead: str, typed: str, suffix: str, label: str, replacement: str) {
+    for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+        let doc = snapshot("$lead$typed$suffix", encoding, 1)
+        let draft = parse(doc)
+        let _ = findings(mut draft, doc)
+        let .Some(pos) = doc.position_at(lead.len() + typed.len()) else { assert false; return }
+        let .Some(list) = english_phrases(doc, draft.spec, pos, .Invoked) else { assert false; return }
+        assert list.is_incomplete && list.items.len() >= 1 && list.items.len() <= 3
+        let item = list.items[0]
+        assert item.label == label && item.kind == .Text && item.insert_text.is_none()
+        let .Some(edit) = item.text_edit else { assert false; return }
+        assert edit.range.end == pos && edit.range.start.line == pos.line
+        assert edit.new_text == replacement && edit.new_text.starts_with(typed)
+        let start = doc.offset_at(edit.range.start) ?? doc.text().len()
+        let end = doc.offset_at(edit.range.end) ?? 0
+        assert start == lead.len() && end == lead.len() + typed.len()
+        let updated = "${doc.text()[..start]}${edit.new_text}${doc.text()[end..]}"
+        assert updated == "$lead$replacement$suffix"
+        assert prose_choices("$lead$replacement", suffix).is_none()
+    }
+}
+
+test "wording continues the immediate preference and leaves existing numbers untouched" {
+    let first = "Detailed Description\r\n[0001] 💧 marks the inlet. The thickness is at least 10 µm and below 30 µm, "
+    let second = "${first}preferably 12–25 µm inclusive, "
+    let third = "${second}more preferably 15 to 22 µm inclusive,\r\n    and "
+    check_words(first, "pre", "", "preferably", "preferably")
+    check_words(second, "more pref", " 15 to 22 µm inclusive.", "more preferably", "more preferably")
+    check_words(third, "even more pre", " 17 to 20 µm inclusive.", "even more preferably", "even more preferably")
+    check_words(third, "even mo", "17 to 20 µm.", "even more preferably", "even more preferably ")
+    check_words("Specification\nThe width is 3–5 mm. ", "Pref", ", 3.5–4.5 mm.", "Preferably", "Preferably")
+}
+
+test "wording offers short lists of explicit lead ins and preserves existing commas" {
+    let lead = "Detailed Description\n[0001] "
+    check_words(lead, "In one emb", "", "In one embodiment,", "In one embodiment,")
+    check_words(lead, "In an alternative ex", ", the coating thickness is 20 µm.", "In an alternative example,", "In an alternative example")
+    check_words("$lead💡 identifies the slot. ", "For ex", " the tab", "For example,", "For example,")
+    check_words(lead, "In a comp", "", "In a comparative example,", "In a comparative example,")
+}
+
+test "wording stays out of claims, unrelated sections, notes, measurements and partial suffixes" {
+    for text in ["For ex", "1. A lamp.\n2. In one emb", "Background\nIn one emb", "Description\nNotes\nFor ex",
+        "Description\n// For ex", "Description\n# In one emb", "Description\nThe width is 1–2 mm. // pref",
+        "Description\nThe width is 1–2 mm.\n\nPref", "Description\nThe width is 1–2 mm.\n[0002] Pref",
+        "Description\nThe width is 1–2 mm, more pref", "Description\nA plate, pref", "Description\nThe width is 7 mm, pref",
+        "Description\nThe plate has pref", "Description\nIn", "Description\nIncidental for ex",
+        "Description\nClaims\n1. In one emb", "Description\nComparative Example 1\nIn one emb"] {
+        assert prose_choices(text, "").is_none()
+    }
+    assert prose_choices("Description\nIn one", " embodiment, the coating is copper.").is_none()
+    assert prose_choices("Description\nFor ex", "ample, a plate").is_none()
+    assert prose_choices("Description\nThe width is 1–4 mm, preferably 2–3 mm, more", " preferably 2.5–2.6 mm.").is_none()
+    assert prose_choices("Description\nFor example", ", a plate").is_none()
+    assert prose_choices("Description\nThe depth is 1–2 mm, pre", "ferably 1.5–2 mm").is_none()
+}
+
+test "wording applies as one edit in a mixed draft and leaves ordinary claim completion first" {
+    let uri = "untitled:spec"
+    let lead = "Detailed Description\nThe coating thickness is 10–30 µm, preferably 12–25 µm, more preferably 15–22 µm,\n    and "
+    let tail = " 17 to 20 µm.\nWhat is claimed is:\n1. A tray.\n2. A tray of claim "
+    let text = "${lead}even more pre$tail"
+    let c = heme.TestClient.new(move server())?
+    c.open(uri, US_LANGUAGE, text)?
+    let doc = c.workspace().documents.get(uri).get()?
+    let pos = doc.position_at(lead.len() + "even more pre".len()).get()?
+    let claim = doc.position_at(text.len()).get()?
+    assert c.completion(uri, claim)?.get()?.items[0].label == "Claim 1"
+    let list = c.complete_with(uri, pos, .Incomplete)?.get()?
+    assert list.items.len() == 1 && list.items[0].label == "even more preferably"
+    let .Some(edit) = list.items[0].text_edit else { assert false; return }
+    c.apply_edits(uri, move [heme.TextEdit { range: edit.range, new_text: edit.new_text.clone() }])?
+    assert c.workspace().documents.get(uri).get()?.text() == "${lead}even more preferably$tail"
+    assert c.diagnostics(uri).get()?.diagnostics.is_empty()
+    c.replace(uri, text)?
+    assert c.completion(uri, pos)?.get()?.items[0].label == "even more preferably"
+    c.shutdown()?
+}
+
+priv fn same_places(a: Option<Vec<heme.Location>>, b: Option<Vec<heme.Location>>) -> bool {
+    let .Some(left) = a else { return b.is_none() }
+    let .Some(right) = b else { return false }
+    if left.len() != right.len() { return false }
+    for i in 0..left.len() { if left[i].range != right[i].range { return false } }
+    true
+}
+
+// Cut arbitrary text out of a complete draft and query the caret there. The
+// incremental session must agree with a new session on the same text.
+test "specification edits at any boundary match a fresh session and stay queryable" (_seed: u64, mut t: std.Tape) {
+    let text = "${MATERIALS}\r\n${COATINGS}"
+    let uri = "untitled:cuts"
+    let c = heme.TestClient.new(move server())?
+    c.open(uri, US_LANGUAGE, text)?
+    for _ in 0..3 {
+        let doc = c.workspace().documents.get(uri).get()?
+        let size = doc.text().len()
+        let start = doc.text().floor_char_boundary(t.pick(size + 1))
+        let end = doc.text().floor_char_boundary(std.num.min(start + t.pick(48), size))
+        if end < start { end = start }
+        let range = doc.range(start, end).get()?
+        let word = ["", "\r\n", ", ", "even more pre", "Example 1:", "Claims\r\n", "µ", "30"][t.pick(8)]
+        c.change(uri, move [heme.TextEdit { range, new_text: word.clone() }])?
+        let next = c.workspace().documents.get(uri).get()?.text().to_owned()
+        let fresh = heme.TestClient.new(move server())?
+        fresh.open(uri, US_LANGUAGE, next)?
+        let pos = range.start
+        let notes = c.diagnostics(uri).get()?.diagnostics
+        let expected = fresh.diagnostics(uri).get()?.diagnostics
+        assert notes.len() == expected.len()
+        for i in 0..notes.len() {
+            assert notes[i].range == expected[i].range && notes[i].code == expected[i].code
+            assert notes[i].message == expected[i].message
+        }
+        assert same_places(c.definition(uri, pos)?, fresh.definition(uri, pos)?)
+        assert same_places(c.references(uri, pos, true)?, fresh.references(uri, pos, true)?)
+        assert c.hover(uri, pos)?.is_some() == fresh.hover(uri, pos)?.is_some()
+        assert c.completion(uri, pos)?.is_some() == fresh.completion(uri, pos)?.is_some()
+        fresh.shutdown()?
+    }
+    c.shutdown()?
+}

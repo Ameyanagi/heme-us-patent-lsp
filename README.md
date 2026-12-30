@@ -1,11 +1,18 @@
 # Heme US Patent
 
-Edit a US patent claim draft in VS Code. Follow numbered claims in either direction, see where references break and choose a replacement for a single missing number. The [Blood](https://github.com/anomalyco/blood) server uses [Heme](https://github.com/Ameyanagi/heme-lsp) over standard I/O. Each open draft has its own in-memory index.
+Draft a US patent specification and its claims in VS Code. Compare nested preferred ranges with the values in each example, see which listed alternatives an embodiment uses, and follow numbered claims in either direction. The [Blood](https://github.com/anomalyco/blood) server uses [Heme](https://github.com/Ameyanagi/heme-lsp) over standard I/O. Each open draft has its own in-memory index.
 
 ```text
-1. A collector with a removable tray.
-2. The collector of claim 1, wherein the tray has two guides.
+The coating thickness is at least 10 µm and less than 30 µm,
+    preferably 12 to 25 µm inclusive,
+    more preferably 15 to 22 µm inclusive,
+    and even more preferably 17 to 20 µm inclusive.
+
+Alternative Example 2
+The coating thickness is 18000 nm.
 ```
+
+Hover over the last range to see `Alternative Example 2 · 18000 nm · 18 µm · inside range`.
 
 This is an experimental editing aid. It does not give legal advice, assess patent validity or check filing requirements. A quiet editor only means the supported checks found no issue.
 
@@ -29,6 +36,18 @@ scripts/build.sh
 code --extensionDevelopmentPath="$PWD/editors/vscode" examples/dew.uspat
 ```
 
+## Review a specification
+
+Press **Ctrl+Shift+P** and choose **Heme US Patent: Open Specification Example**. An unsaved copy of the [fictional collector draft](examples/collector.uspat) opens with the caret on `even more preferably`. It works in Restricted Mode. The dimensions are hypothetical and no device was built or tested.
+
+1. Hover over `even more preferably`. The list shows the enclosing ranges, the value in each embodiment and example, and Claim 2. Compatible lengths are converted exactly, so `18000 nm` also appears as `18 µm`.
+2. Press **F12** to go to the enclosing `more preferably` range. On an example value, **F12** goes to the base range. **Shift+F12** lists every statement of the same property.
+3. Change `22` to `19` in the `more preferably` range. The narrower `17 to 20 µm` range gets a warning with a link to the range it exceeds. Press **Ctrl+Z** to clear it. The editor never proposes a number.
+4. Hover over `For example` in paragraph 0003. Each material shows where it is used. `brass` is marked `comparative only` and `titanium` is `listed only`. **F12** on `copper` opens its two uses, and **F12** on a use returns to the list.
+5. Replace `even more preferably` with `even more pre` and press **Ctrl+Space**. Completion finishes the phrase and leaves the number after it unchanged. `For ex` and `In one emb` work the same way at the start of a sentence.
+
+日本語版の VS Code では、コマンドパレットで **Heme US Patent: 米国の明細書のサンプルを開く** を選択します。架空の英文明細書が未保存のコピーとして開き、`even more preferably` にカーソルが置かれます。ホバーすると、外側の範囲と各実施例の値を比較できます。
+
 ## Follow a broken reference
 
 Press **Ctrl+Shift+P** and choose **Heme US Patent: Open Example**. The command opens a fresh, unsaved copy of the [synthetic draft](examples/dew.uspat) in **US Patent Claims** mode. It works in Restricted Mode.
@@ -44,15 +63,29 @@ Press **Ctrl+Shift+P** and choose **Heme US Patent: Open Example**. The command 
 
 Open a local `.uspat` file. For an unsaved draft, press **Ctrl+N**, then **Ctrl+K**, **M** and select **US Patent Claims**. The same language picker works on a local `.txt` file or an extensionless file. Plain text stays inactive by default. Switching back to **Plain Text** clears the warnings.
 
-Hover over **Language Status** near the language name to see whether the service is starting, active or stopped. Manually choosing US mode on a `.jppat` file shows an inactive status and explains the exclusion. The extension description, example command and status messages are available in English and Japanese.
+Hover over **Language Status** near the language name to see whether the service is starting, active or stopped. Manually choosing US mode on a `.jppat` file shows an inactive status and explains the exclusion. The extension description, example commands and status messages are available in English and Japanese.
 
-US Patent Claims mode wraps prose and allows six punctuation marks in Unicode highlighting by default. These are the en dash (–), em dash (—), single quotation marks (‘ ’) and double quotation marks (“ ”). Other Unicode settings, including highlights for invisible and bidirectional controls, remain in effect. The extension does not write settings files.
+US Patent Claims mode wraps prose and allows seven characters in Unicode highlighting by default. These are the micro sign (µ), en dash (–), em dash (—), single quotation marks (‘ ’) and double quotation marks (“ ”). Other Unicode settings, including highlights for invisible and bidirectional controls, remain in effect. The extension does not write settings files.
 
-The client activates on the US draft language or the example command. It sends only `file` and `untitled` documents in that language. The server requires the explicit language ID `heme-patent-us`. A conflicting `.jppat` suffix also excludes a draft, even if a client sends the US language ID. The server checks the URI string without opening files.
+The client activates on the US draft language or either example command. It sends only `file` and `untitled` documents in that language. The server requires the explicit language ID `heme-patent-us`. A conflicting `.jppat` suffix also excludes a draft, even if a client sends the US language ID. The server checks the URI string without opening files.
 
 The extension starts its own bundled binary in its binary directory. Workspace settings cannot supply a command or download URL. The server declares only `.Stdio` and analyzes the editor's text offline. Other editor features and extensions have their own behavior.
 
-## What the server recognizes
+## Specification wording
+
+These checks apply under headings such as `Detailed Description`, `Description`, `Specification`, `Summary` or `Examples`. See [specification.blood](src/specification.blood) and [index.blood](src/index.blood).
+
+- **Cases.** `Embodiment A`, `Alternative Embodiment B`, `Example 1`, `Illustrative Example 1`, `Alternative Example 2` and `Comparative Example 1` start separate cases. The heading stands alone or ends in a colon. Lead-ins such as `In one embodiment,`, `In an alternative example,` and `In a comparative example,` label a single statement.
+- **Properties.** A statement starts with a noun phrase of up to five words followed by `is`, `may be`, `can be`, `ranges`, `is in the range of` or a colon. The last word must be a supported property, such as `thickness`, `width`, `pitch`, `diameter`, `temperature`, `concentration` or `porosity`. `coating thickness` and `dry coating thickness` are different properties.
+- **Ranges.** Examples include `at least 10 µm and less than 30 µm`, `12 to 25 µm inclusive`, `between 10 and 30 µm` and `10–30 µm`. Without `inclusive`, `exclusive` or a phrase such as `less than`, hover reports a value at an endpoint as `endpoint inclusion unspecified`.
+- **Preferences.** `preferably`, `more preferably` and `even more preferably` must follow in that order, each directly after the range it narrows. A blank line, new paragraph number, heading, comment, skipped level or unreadable value ends the chain.
+- **Units.** `nm`, `µm` (or `um`) and `mm` convert exactly without rounding, up to 19 digits. `%`, `wt%`, `mol%` and `°C` only compare with the same unit.
+- **Alternatives.** Start a list with `For example,` and a material property, as in `For example, the plate material may be copper, brass, or titanium.` Uses are matched only from statements such as `The plate material is copper.` in a labeled case.
+- **Claims.** A line in a claim that ends in `wherein the coating thickness is` and a range appears beside the matching specification values. It is never compared or warned about.
+
+Approximate values, tolerances, grouped digits such as `1,200 nm` and unfamiliar units are skipped. Matching uses the property name alone, so check that the conditions in the draft are comparable. Example values, including comparative ones, never cause warnings. The labels repeat the draft's wording. They do not indicate that a test took place or that a range is supported, enabled or patentable.
+
+## What the server recognizes in claims
 
 - **Scope.** Start a claim on its own line. Indentation is optional. A body may continue for several lines. A reference can wrap before a number if the preceding line ends in a claim keyword, list separator or range operator. Blank lines, comments, named headings such as `Claim 3.` and numeric headings with body text stop the continuation.
 - **Sections.** Headings such as `Claims`, `What is claimed:`, `What is claimed is:`, `In the Claims:` and `Listing of Claims:` start a claim section. The first heading can follow the colon on the same line, as in `What is claimed is: 1. A lamp.`. When a section marker exists, the parser ignores earlier numbered text. Otherwise it starts in a claim extract. Headings such as `Abstract of the Disclosure`, `Summary of the Invention`, `Remarks` and `Remarks/Arguments` end a section. Only status markers inside the claim section affect Quick Fixes. See [index.blood](src/index.blood) for the full vocabulary.
@@ -77,8 +110,10 @@ The parser draws on examples in [USPTO MPEP §608.01(n)](https://www.uspto.gov/w
 | `repeated-reference` | The same printed number occurs in separate entries of one list. |
 | `self-reference` | A claim references its own number, directly or in a range. |
 | `reversed-range` | A range's first endpoint exceeds its last. |
+| `preference-range` | A preferred range extends past the range it narrows. The warning links to that range in VS Code. |
+| `empty-measure-range` | The bounds of a measurement range are reversed or exclude every value. |
 
-The server reports at most one warning per citation entry and shows the first 100 warnings. Larger results carry a summary. Hover omits a missing-claim message already shown by a warning at the same position. If a range warning names a different missing number, hover still describes the selected endpoint.
+The server reports at most one warning per citation entry and shows the first 100 warnings. Larger results carry a summary. Measurement ranges add at most 24 warnings, and they have no Quick Fix. Hover omits a missing-claim message already shown by a warning at the same position. If a range warning names a different missing number, hover still describes the selected endpoint.
 
 **Quick Fix** works on a visible `missing-claim` warning for a single explicit reference. Select exactly its digits or place the caret on or just after them. You choose among up to four earlier headings in document order. The last choice shows the number of additional eligible headings omitted. No choice is preferred. One edit preserves the original ASCII or full-width digits and leaves headings untouched.
 
@@ -90,7 +125,9 @@ Overlapping intervals trigger a duplicate warning only when a printed endpoint r
 
 For local edits, the server uses Heme's changed lines to rescan from the preceding heading through the next unchanged heading. It shifts later positions and rechecks diagnostics across the draft, so adding a heading can clear warnings elsewhere. A changed section label, an ambiguous boundary or a lost heading at the end of that scan triggers a full rebuild.
 
-A range occupies one index entry. Documents above 4,096 headings or 16,384 citation entries get an informational message and no partial index. Heme limits LSP payloads to 16 MiB.
+A draft with a specification heading has that text reread after every edit. Above 1,024 sections, 4,096 measurements or 4,096 alternative mentions, an informational message replaces its results.
+
+A claim range occupies one index entry. Documents above 4,096 headings or 16,384 citation entries get an informational message and no partial index. Heme limits LSP payloads to 16 MiB.
 
 ## Other LSP clients
 
@@ -101,7 +138,7 @@ scripts/fetch.sh
 blood build --frozen --release -o heme-us-patent-lsp
 ```
 
-Quick Fixes require [Heme's versioned edit support](https://github.com/Ameyanagi/heme-lsp/blob/4b8d98a3406b5c0f436a84c4fa15c7e2d9861f6a/docs/actions.md). The client must advertise `textDocument.codeAction.codeActionLiteralSupport` and `workspace.workspaceEdit.documentChanges`. The VS Code client discards a pending response if the document closes, its language or version changes, or the request is canceled.
+Quick Fixes require [Heme's versioned edit support](https://github.com/Ameyanagi/heme-lsp/blob/cb17d6ca482dddbe6fd755289e4db646bbf4c0e1/docs/actions.md). The client must advertise `textDocument.codeAction.codeActionLiteralSupport` and `workspace.workspaceEdit.documentChanges`. The VS Code client discards a pending response if the document closes, its language or version changes, or the request is canceled.
 
 ## Verify a clean checkout
 
@@ -124,7 +161,7 @@ The seed sweep runs the randomized tests, including comparisons with a fresh par
 
 To compare update costs, run `blood bench --frozen --samples 15 --warmup-ms 25 --min-ms 100`. The [paired Blood benchmarks](src/benchmark_tests.blood) alternate a reference edit and undo in 32- and 512-claim drafts. The `lines` pairs insert and remove a continuation in 512-claim drafts. The `full` and `edit` paths both compute diagnostics. The timings exclude snapshot creation and editor communication.
 
-Both editor tests run in disposable profiles in Restricted Mode. The first links the built source extension. The second installs only the packaged VSIX. A metadata-only development extension hosts the tests. Each run checks two cold starts, one by filename and one by command. The tests verify that plain text and unrelated files stay inactive. They apply and undo the second Quick Fix on files and unsaved copies, follow the changed links, switch languages, check the child executable and restart it. They also verify that settings and files remain unchanged on disk.
+Both editor tests run in disposable profiles in Restricted Mode. The first links the built source extension. The second installs only the packaged VSIX. A metadata-only development extension hosts the tests. Each run checks three cold starts, one by filename and one with each example command. The tests verify that plain text and unrelated files stay inactive. They apply and undo the second Quick Fix on files and unsaved copies, follow the changed links, switch languages, check the child executable and restart it. They also compare the collector's ranges and materials, trigger and undo a range warning, and complete preference wording. Finally, they verify that settings and files remain unchanged on disk.
 
 ## License
 

@@ -8,6 +8,10 @@ priv struct Session {
 priv fn findings(mut draft: Draft, doc: heme.Document) -> Vec<heme.Diagnostic> from {} {
     let report = diagnostics_for(draft, doc.uri().to_owned())
     draft.reported_missing = move report.missing
+    if draft.has_specification {
+        draft.spec = specification(doc, draft.claims)
+        compare_preferences(doc, draft.spec, mut report.warnings)
+    }
     move report.warnings
 }
 
@@ -72,6 +76,8 @@ priv fn describe(draft: Draft, id: u64) -> str {
 
 priv fn hover(mut session: Session, ctx: heme.Context, pos: heme.Position) -> heme.Answer<heme.Hover> {
     let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
+    if choice_hover(draft.spec.alternatives, pos) is .Some(answer) { return .Value(move answer) }
+    if measure_hover(draft.spec.entries, pos) is .Some(answer) { return .Value(move answer) }
     let .Some(mark) = target(draft, pos) else { return .Empty }
     // VS Code also shows diagnostics at this position. A range may warn
     // about a different number, so compare both location and identity.
@@ -104,12 +110,16 @@ priv fn locations(draft: Draft, doc: heme.Document, id: u64, headings: bool, lin
 
 priv fn definition(mut session: Session, ctx: heme.Context, pos: heme.Position) -> heme.Answer<Vec<heme.Location>> {
     let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
+    if choice_locations(draft.spec.alternatives, ctx.document, pos, true, false) is .Some(links) { return .Value(move links) }
+    if measure_locations(draft.spec.entries, ctx.document, pos, true, false) is .Some(links) { return .Value(move links) }
     let .Some(mark) = target(draft, pos) else { return .Empty }
     .Value(locations(draft, ctx.document, mark.id, true, false))
 }
 
 priv fn references(mut session: Session, ctx: heme.Context, pos: heme.Position, include: bool) -> heme.Answer<Vec<heme.Location>> {
     let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
+    if choice_locations(draft.spec.alternatives, ctx.document, pos, false, include) is .Some(links) { return .Value(move links) }
+    if measure_locations(draft.spec.entries, ctx.document, pos, false, include) is .Some(links) { return .Value(move links) }
     let .Some(mark) = target(draft, pos) else { return .Empty }
     .Value(locations(draft, ctx.document, mark.id, include, true))
 }

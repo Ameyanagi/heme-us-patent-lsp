@@ -1,0 +1,87 @@
+namespace uspatentls
+
+// A range cue is available only directly after the range it could modify.
+// Never insert values or consume text on the far side of the caret.
+priv fn next_preference(doc: heme.Document, spec: Specification, section: SpecSection,
+    point: heme.Position, left: str) -> Option<(u64, str)> from {} {
+    let i = std.slice.partition_point(spec.entries, |v| { v.range.end.at_or_before(point) })
+    if i == 0 { return .None }
+    let prior = spec.entries[i - 1]
+    if !descriptive(prior.role) || !(prior.value is .Interval) || prior.tier >= 3 ||
+        !section.block.contains_range(prior.range) || point.line > prior.range.end.line + 1 { return .None }
+    let end = prior.range.end
+    let line = doc.line(end.line)?
+    let start = doc.offset_at(end)? - doc.line_start(end.line)?
+    let after = spaces(line, start)
+    let next = after
+    if after < line.len() && (line.byte(after) == ',' || line.byte(after) == ';' || line.byte(after) == '.') {
+        next = spaces(line, after + 1)
+    } else if end.line == point.line { return .None }
+    if end.line != point.line {
+        if next != line.len() { return .None }
+        next = spaces(left, 0)
+    }
+    if folded_at(left, next, "and ") { next = spaces(left, next + 4) }
+    if next >= left.len() || level_prefix(left, next).is_some() { return .None }
+    .Some((next, tier_name(prior.tier + 1)))
+}
+
+priv fn wording_item(phrase: str, typed: str, suffix: str, range: heme.Range, order: u64) -> Option<heme.CompletionItem> from {} {
+    if typed.len() < 3 || !folded_at(phrase, 0, typed) { return .None }
+    let label = "$typed${phrase[typed.len()..]}"
+    let end = label.len()
+    let separate = false
+    if suffix.starts_with(",") && label.ends_with(",") { end -= 1 }
+    else if digit(suffix, 0).is_some() && !label.ends_with(",") { separate = true }
+    else if !suffix.is_empty() && !is_space(suffix, 0) && !suffix.starts_with(",") { return .None }
+    if end <= typed.len() { return .None }
+    let replacement = "${label[..end]}"
+    if separate { replacement.push(" ") }
+    .Some(heme.CompletionItem {
+        label, kind: .Text
+        sort_text: .Some("$order")
+        detail: .Some("Specification wording")
+        text_edit: .Some(heme.TextEdit { range, new_text: replacement })
+    })
+}
+
+priv fn sentence_start(left: str) -> u64 {
+    let at = left.len()
+    while at > 0 && left.len() - at <= 36 {
+        at = left.floor_char_boundary(at - 1)
+        if left.byte(at) == '.' && spaces(left, at + 1) > at + 1 { return spaces(left, at + 1) }
+    }
+    let start = spaces(left, 0)
+    paragraph_end(left, start) ?? start
+}
+
+priv fn english_phrases(doc: heme.Document, spec: Specification, pos: heme.Position, trigger: heme.CompletionTrigger)
+    -> Option<heme.CompletionList> from {} {
+    let index = std.slice.partition_point(spec.sections, |part| { part.selection.start.at_or_before(pos) })
+    if index == 0 { return .None }
+    let section = spec.sections[index - 1]
+    if !descriptive(section.role) || !section.block.touches(pos) || section.selection.touches(pos) { return .None }
+    let line = doc.line(pos.line)?
+    let left = doc.line_prefix(pos)?
+    if left.len() < 3 || left.len() > comment_start(line) { return .None }
+    if trigger is .Character(ch) && (ch.char_count() != 1 || !left.ends_with(ch)) { return .None }
+    let right: view str = line[left.len()..]
+    let items: Vec<heme.CompletionItem> = []
+    if next_preference(doc, spec, section, pos, left) is .Some((start, cue)) {
+        let range = doc.line_range(pos.line, start, left.len())?
+        if level_prefix(line, start).is_some() { return .None }
+        if wording_item(cue, left[start..], right, range, 0) is .Some(item) { items.push(item) }
+    }
+    if items.is_empty() {
+        let start = sentence_start(left)
+        if left.len() - start > 36 { return .None }
+        let range = doc.line_range(pos.line, start, left.len())?
+        for (cue, _, _) in example_phrases() {
+            if folded_at(line, start, cue) { return .None }
+            if wording_item(cue, left[start..], right, range, items.len()) is .Some(item) { items.push(item) }
+            if items.len() == 3 { break }
+        }
+    }
+    if items.is_empty() { return .None }
+    .Some(heme.CompletionList { items, is_incomplete: true })
+}

@@ -16,6 +16,7 @@ async function waitFor(check, message) {
   assert.fail(message)
 }
 
+const specificationCommand = 'heme-us-patent.openSpecification'
 const sample = {
   ext: 'uspat', id: 'heme-patent-us', name: 'Claim 1', preview: 'sloped plate',
   command: 'heme-us-patent.openExample', title: 'Open Example',
@@ -359,7 +360,7 @@ function checkDefaults(doc) {
     assert.equal(editor.get('unicodeHighlight.ambiguousCharacters'), true)
   }
   const allowed = editor.get('unicodeHighlight.allowedCharacters')
-  for (const char of '–—‘’“”') {
+  for (const char of '–—‘’“”µ') {
     assert.equal(allowed[char], doc.languageId === sample.id ? true : undefined,
       `Unexpected punctuation setting for ${doc.languageId} and ${char}`)
   }
@@ -371,8 +372,8 @@ function checkCommands(extension) {
   const { activationEvents, contributes } = extension.packageJSON
   assert.deepEqual(contributes.languages.map(l => l.id), [sample.id])
   assert.deepEqual(contributes.languages[0].extensions, ['.uspat'])
-  assert.deepEqual(contributes.commands.map(c => c.command), [sample.command])
-  const events = [`onLanguage:${sample.id}`, `onCommand:${sample.command}`]
+  assert.deepEqual(contributes.commands.map(c => c.command), [sample.command, specificationCommand])
+  const events = [`onLanguage:${sample.id}`, `onCommand:${sample.command}`, `onCommand:${specificationCommand}`]
   assert.deepEqual([...activationEvents].sort(), events.sort())
   const japanese = JSON.parse(fs.readFileSync(path.join(extension.extensionPath, 'package.nls.ja.json'), 'utf8'))
   const english = JSON.parse(fs.readFileSync(path.join(extension.extensionPath, 'package.nls.json'), 'utf8'))
@@ -389,6 +390,11 @@ function checkCommands(extension) {
   assert.equal(english[title.slice(1, -1)], sample.title)
   assert.equal(item.title.value ?? item.title, messages[title.slice(1, -1)])
   assert.match(japanese[title.slice(1, -1)], /開く/)
+  const spec = contributes.commands.find(entry => entry.command === specificationCommand)
+  assert.equal(spec.category, 'Heme US Patent')
+  assert.equal(spec.title.value ?? spec.title, messages['command.openSpecification'])
+  assert.equal(english['command.openSpecification'], 'Open Specification Example')
+  assert.match(japanese['command.openSpecification'], /明細書/)
 }
 
 async function switchModes(doc) {
@@ -458,6 +464,136 @@ async function openExamples(extension, folder) {
   }
 }
 
+function passage(doc, value) {
+  const index = doc.getText().indexOf(value)
+  assert.ok(index >= 0, value)
+  return new vscode.Range(doc.positionAt(index), doc.positionAt(index + value.length))
+}
+
+async function hoverText(doc, range) {
+  const hovers = await run('Hover', doc.uri, range.start)
+  const values = hovers.flatMap(entry => entry.contents.map(item => item.value))
+  return values.join('\n').replaceAll('&nbsp;', ' ').replaceAll('\\', '')
+}
+
+async function exerciseWording(editor, original, phrase, typed) {
+  const doc = editor.document
+  const target = passage(doc, phrase)
+  assert.ok(await editor.edit(b => b.replace(target, typed)))
+  const caret = target.start.translate(0, typed.length)
+  const result = await run('CompletionItem', doc.uri, caret)
+  const item = result.items.find(i => i.detail === 'Specification wording' && i.label.startsWith(phrase))
+  assert.ok(item, 'Expected a completion of ' + typed)
+  assert.equal(item.insertText, phrase)
+  const range = item.range?.replacing ?? item.range
+  assert.equal(doc.getText(range), typed)
+  assert.ok(range.end.isEqual(caret))
+  assert.ok(await editor.edit(b => b.replace(range, item.insertText)))
+  assert.equal(doc.getText(), original, 'Preserve surrounding numbers and punctuation')
+  await vscode.commands.executeCommand('undo')
+  assert.equal(doc.getText(new vscode.Range(target.start, caret)), typed)
+  await vscode.commands.executeCommand('undo')
+  assert.equal(doc.getText(), original)
+}
+
+async function exerciseSpecification(extension, folder, fromCommand) {
+  const file = path.join(folder, 'collector.uspat')
+  const original = fs.readFileSync(file, 'utf8')
+  if (fromCommand) {
+    // Command arguments never choose a file in the workspace.
+    await vscode.commands.executeCommand(specificationCommand, '../other.jppat')
+  } else {
+    const saved = await vscode.workspace.openTextDocument(file)
+    await vscode.window.showTextDocument(saved, { preview: false })
+  }
+  const editor = vscode.window.activeTextEditor
+  const doc = editor.document
+  const uri = doc.uri
+  assert.ok(extension.isActive)
+  assert.equal(doc.languageId, sample.id)
+  assert.equal(doc.isUntitled, fromCommand)
+  assert.equal(doc.isDirty, fromCommand)
+  assert.equal(doc.getText(), original)
+  checkDefaults(doc)
+  const focus = passage(doc, 'even more preferably')
+  if (fromCommand) assert.ok(editor.selection.active.isEqual(focus.start))
+  await waitFor(async () => (await run('DocumentSymbol', uri))?.length === 9,
+    'Expected specification sections and all three claims')
+  const symbols = await run('DocumentSymbol', uri)
+  assert.deepEqual(symbols.map(symbol => symbol.name), [
+    'Detailed Description', 'Embodiment A', 'Alternative Embodiment B',
+    'Example 1', 'Alternative Example 2', 'Comparative Example 1', 'Claim 1', 'Claim 2', 'Claim 3'
+  ])
+  assert.equal(diagnostics(doc).length, 0)
+  const overview = await hoverText(doc, focus)
+  for (const text of ['even more preferably', '18000 nm', '18 µm', 'inside range', 'Example 1',
+    'Alternative Example 2', 'Comparative Example 1', 'Claim 2']) {
+    assert.ok(overview.includes(text), text + ' missing from ' + overview)
+  }
+  const base = passage(doc, 'at least 10 µm and less than 30 µm')
+  assert.match(await hoverText(doc, base), /at excluded upper bound/)
+  const example = passage(doc, '18000 nm')
+  const definitions = await run('Definition', uri, example.start)
+  assert.equal(definitions.length, 1)
+  assert.ok(definitions[0].range.isEqual(base))
+  const enclosing = passage(doc, '15 to 22 µm inclusive')
+  assert.ok((await run('Definition', uri, focus.start))[0].range.isEqual(enclosing))
+  const refs = await run('Reference', uri, focus.start)
+  assert.equal(refs.length, 10)
+  assert.ok(refs.some(item => item.range.isEqual(example)))
+  assert.ok(refs.every(item => item.uri.toString() === uri.toString()))
+  const digits = passage(doc, '22 µm').start
+  assert.ok(await editor.edit(b => b.replace(new vscode.Range(digits, digits.translate(0, 2)), '19')))
+  await waitFor(() => diagnostics(doc).some(d => codeOf(d) === 'preference-range'), 'No containment warning')
+  assert.equal(diagnostics(doc).length, 1)
+  const [warning] = diagnostics(doc)
+  assert.equal(doc.getText(warning.range), '17 to 20 µm inclusive')
+  assert.ok(warning.message.includes('upper') && warning.message.includes('15 to 19'))
+  assert.equal(warning.relatedInformation.length, 1)
+  assert.equal(doc.getText(warning.relatedInformation[0].location.range), '15 to 19 µm inclusive')
+  assert.deepEqual(await fixes(doc, warning.range), [])
+  await vscode.commands.executeCommand('undo')
+  assert.equal(doc.getText(), original)
+  await waitFor(() => !diagnostics(doc).length, 'Range warning remained after undo')
+
+  const cue = passage(doc, 'For example')
+  const list = await hoverText(doc, cue)
+  for (const fragment of ['plate material', 'copper', 'Embodiment A', 'Alternative Embodiment B',
+    'Alternative Example 2', 'brass', 'comparative only', 'titanium', 'listed only']) {
+    assert.ok(list.includes(fragment), fragment + ' missing from ' + list)
+  }
+  const copper = passage(doc, 'copper')
+  const matches = await run('Definition', uri, copper.start)
+  assert.equal(matches.length, 2)
+  for (const match of matches) {
+    assert.equal(doc.getText(match.range), 'copper')
+    assert.ok(match.range.start.isAfter(copper.start))
+    const [source] = await run('Definition', uri, match.range.start)
+    assert.ok(source.range.isEqual(copper))
+  }
+  assert.equal((await run('Reference', uri, cue.start)).length, 10)
+  const titanium = passage(doc, 'titanium')
+  assert.equal((await run('Definition', uri, titanium.start)).length, 0)
+  assert.ok(await editor.edit(b => b.replace(matches[0].range, 'titanium')))
+  assert.equal((await run('Definition', uri, titanium.start)).length, 1)
+  assert.doesNotMatch(await hoverText(doc, titanium), /listed only/)
+  await vscode.commands.executeCommand('undo')
+  assert.equal(doc.getText(), original)
+  assert.match(await hoverText(doc, titanium), /listed only/)
+
+  await exerciseWording(editor, original, 'even more preferably', 'even more pre')
+  await exerciseWording(editor, original, 'For example', 'For ex')
+  const claimNumber = passage(doc, 'of claim 1').end.translate(0, -1)
+  assert.ok((await run('Definition', uri, claimNumber))[0].range.isEqual(symbols[6].selectionRange))
+  const numbers = await run('CompletionItem', uri, claimNumber)
+  assert.ok(numbers.items.some(item => item.label === 'Claim 1'))
+  assert.ok(numbers.items.every(item => item.detail !== 'Specification wording'))
+  assert.equal(doc.isDirty, fromCommand)
+  assert.equal(diagnostics(doc).length, 0)
+  assert.equal(vscode.workspace.isTrusted, false)
+  console.log('Specification measurements, alternatives, definitions, wording and undo passed in', uri.scheme)
+}
+
 exports.run = async () => {
   const folder = process.env.US_PATENT_TEST_SAMPLES
   assert.equal(vscode.workspace.workspaceFolders?.[0].uri.fsPath, folder)
@@ -483,6 +619,13 @@ exports.run = async () => {
   assert.equal((await run('DocumentSymbol', foreign.uri))?.length ?? 0, 0)
   assert.equal(diagnostics(foreign).length, 0)
   assert.equal(extension.isActive, false, 'A .jppat file must not start the US extension')
+  if (process.env.US_PATENT_TEST_START === 'specification') {
+    await exerciseSpecification(extension, folder, true)
+    checkCommands(extension)
+    checkServer(extension)
+    console.log('Heme US Patent passed cold specification activation, range and material review, completion and undo')
+    return
+  }
   if (process.env.US_PATENT_TEST_START === 'command') {
     await openExamples(extension, folder)
     checkCommands(extension)
@@ -517,6 +660,7 @@ exports.run = async () => {
   await vscode.languages.setTextDocumentLanguage(mismatched, 'plaintext')
   checkDefaults(doc)
   await exercise(doc)
+  await exerciseSpecification(extension, folder, false)
   assert.equal(vscode.workspace.isTrusted, false)
   console.log('Heme US Patent passed Restricted Mode, server restart, language switching, navigation, completion, edits and Quick Fixes')
 }

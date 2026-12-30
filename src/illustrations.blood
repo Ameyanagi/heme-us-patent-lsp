@@ -1,0 +1,184 @@
+namespace uspatentls
+
+// A blank source denotes a choice printed in an explicit list. Otherwise
+// retain the heading, so a comparative case cannot pass for an embodiment.
+priv struct Choice {
+    field: str
+    value: str
+    source: str
+    role: MeasureRole
+    range: heme.Range
+}
+
+@derive(Copy)
+priv struct ChoiceGroup { range: heme.Range, first: u64, after: u64 }
+
+priv struct Illustrations {
+    sites: Vec<Choice> = []
+    groups: Vec<ChoiceGroup> = []
+}
+
+priv const MAX_CHOICES: u64 = 4096
+
+priv fn choice_field(field: str) -> bool {
+    match field {
+        "material" | "metal" | "resin" | "polymer" | "binder" | "solvent" | "additive" | "substrate" => true,
+        _ => field.ends_with(" material"),
+    }
+}
+
+priv fn choice_name(s: str) -> Option<str> from {} {
+    if s.is_empty() || s.len() > 64 { return .None }
+    let result = ""
+    let at = 0u64
+    for _ in 0..4 {
+        if !std.text.is_ascii_alpha(s.byte(at)) { return .None }
+        let start = at
+        while at < s.len() && (std.text.is_ascii_alpha(s.byte(at)) || s.byte(at) == '-') { at += 1 }
+        if s.byte(at - 1) == '-' { return .None }
+        let raw: view str = s[start..at]
+        let word = std.text.ascii_lower_str(raw.to_owned())
+        match word {
+            "not" | "no" | "or" | "and" | "nor" | "neither" | "either" | "except" | "without" |
+            "the" | "a" | "an" | "with" | "but" | "is" | "including" | "rather" | "other" => return .None,
+            _ => (),
+        }
+        if !result.is_empty() { result.push(" ") }
+        result.push(word)
+        if at == s.len() { return .Some(result) }
+        let next = spaces(s, at)
+        if next == at || next == s.len() { return .None }
+        at = next
+    }
+    .None
+}
+
+// Accept the whole explicit list or none of it, including the final
+// conjunction. A dangling separator must not turn a fragment into evidence.
+priv fn choice_list(mut cursor: heme.PositionCursor, origin: u64, s: str, begin: u64, field: str)
+    -> Option<Vec<Choice>> from {} {
+    let rows: Vec<Choice> = []
+    let start = begin
+    let final = false
+    while start < s.len() {
+        if rows.len() == 16 { return .None }
+        let end = start
+        while end < s.len() && s.byte(end) != ',' && !folded_at(s, end, " or ") && !folded_at(s, end, " and ") {
+            end += std.text.scalar_len(s.byte(end))
+        }
+        let part: view str = s[start..end]
+        let stop = start + trimmed_end(part)
+        let value = choice_name(s[start..stop])?
+        for prior in rows { if prior.value == value { return .None } }
+        let range = cursor.range(origin + start, origin + stop)?
+        rows.push(Choice { field: field.clone(), value, source: "", role: .Description, range })
+        if end == s.len() {
+            if !final || rows.len() < 2 { return .None }
+            return .Some(rows)
+        }
+        if final { return .None }
+        start = spaces(s, if s.byte(end) == ',' { end + 1 } else { end })
+        if after_word(s, start, "or") is .Some(next) { final = true; start = spaces(s, next) }
+        else if after_word(s, start, "and") is .Some(next) { final = true; start = spaces(s, next) }
+    }
+    .None
+}
+
+priv fn record_choices(mut cursor: heme.PositionCursor, origin: u64, s: str, role: MeasureRole, source: str,
+    mut data: Illustrations) {
+    if s.len() > 640 || role == .Claim { return }
+    let list = descriptive(role) && folded_at(s, 0, "for example,")
+    if !list && role == .Description { return }
+    let at = if list { spaces(s, "for example,".len()) } else { 0 }
+    let .Some((field, begin)) = measure_subject(s, at) else { return }
+    if !choice_field(field) { return }
+    let verb = if list { " may be" } else { " is" }
+    let end = trimmed_end(s[..begin])
+    if end < verb.len() || !s.is_char_boundary(end - verb.len()) || !folded_at(s, end - verb.len(), verb) { return }
+    if list {
+        let .Some(rows) = choice_list(mut cursor, origin, s, begin, field) else { return }
+        let .Some(range) = cursor.range(origin, origin + s.len()) else { return }
+        let first = data.sites.len()
+        for row in move rows { data.sites.push(move row) }
+        data.groups.push(ChoiceGroup { first, after: data.sites.len(), range })
+    } else {
+        let .Some(value) = choice_name(s[begin..]) else { return }
+        let .Some(range) = cursor.range(origin + begin, origin + s.len()) else { return }
+        data.sites.push(Choice { field: field.clone(), value, source: source.clone(), role, range })
+    }
+}
+
+priv fn choice_hit(data: Illustrations, pos: heme.Position) -> Option<ChoiceGroup> {
+    let after = std.slice.partition_point(data.sites, |site| { site.range.start.at_or_before(pos) })
+    if after > 0 && data.sites[after - 1].range.touches(pos) {
+        return .Some(ChoiceGroup { first: after - 1, after, range: data.sites[after - 1].range })
+    }
+    let next = std.slice.partition_point(data.groups, |group| { group.range.start.at_or_before(pos) })
+    if next == 0 || !data.groups[next - 1].range.touches(pos) { return .None }
+    .Some(data.groups[next - 1])
+}
+
+priv fn matches_choice(a: Choice, b: Choice) -> bool {
+    a.field == b.field && a.value == b.value
+}
+
+priv fn choice_summary(data: Illustrations, selected: Choice) -> str {
+    let result = ""
+    let count = 0u64
+    let comparative_only = true
+    for site in data.sites {
+        if site.source.is_empty() || !matches_choice(site, selected) { continue }
+        if site.role != .Comparative { comparative_only = false }
+        if count < 4 {
+            if count > 0 { result.push(", ") }
+            result.push("${site.source} (line ${site.range.start.line + 1})")
+        }
+        count += 1
+    }
+    if count == 0 { return "listed only" }
+    if count > 4 { result.push(" and ${count - 4} more") }
+    if comparative_only { result.push(" · comparative only") }
+    result
+}
+
+priv fn choice_hover(data: Illustrations, pos: heme.Position) -> Option<heme.Hover> from {} {
+    let pick = choice_hit(data, pos)?
+    let first = data.sites[pick.first]
+    let text = "${first.field} · listed alternatives"
+    if first.source.is_empty() {
+        for i in pick.first..pick.after {
+            let item = data.sites[i]
+            text.push("\n${item.value} · ${choice_summary(data, item)}")
+        }
+    } else {
+        let listed = for site in data.sites {
+            if site.source.is_empty() && matches_choice(first, site) {
+                text = "${first.field} · ${first.value} · ${first.source}\nListed on line ${site.range.start.line + 1}."
+                break true
+            }
+        } else { false }
+        if !listed { return .None }
+    }
+    text.push("\n\nOnly explicit matches in this draft are shown.")
+    .Some(heme.Hover { text, range: .Some(pick.range) })
+}
+
+priv fn choice_locations(data: Illustrations, doc: heme.Document, pos: heme.Position,
+    definitions: bool, include: bool) -> Option<Vec<heme.Location>> from {} {
+    let pick = choice_hit(data, pos)?
+    let listing = data.sites[pick.first].source.is_empty()
+    let result: Vec<heme.Location> = []
+    let linked = listing
+    for site in data.sites {
+        let printed = site.source.is_empty()
+        if definitions && listing == printed { continue }
+        for i in pick.first..pick.after {
+            if !matches_choice(data.sites[i], site) { continue }
+            if printed { linked = true }
+            if definitions || include || !printed { result.push(doc.location(site.range)) }
+            break
+        }
+    }
+    if !linked { return .None }
+    .Some(move result)
+}

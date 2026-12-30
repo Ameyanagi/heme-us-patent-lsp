@@ -28,6 +28,8 @@ priv struct Claim {
 
 priv struct Draft {
     sectioned: bool = false
+    has_specification: bool = false
+    spec: Specification = Specification {}
     listing_marker: bool = false
     claims: Vec<Claim> = []
     first_claim: Map<u64, u64> = Map.new<u64, u64>()
@@ -65,7 +67,7 @@ priv fn Columns.mark(mut col: Columns, line: str, n: Number) -> Mark {
 
 // A nonzero offset points to a heading pasted after a claim section label.
 @derive(Copy)
-priv enum Section { Claims(u64), Other, Boundary, Body }
+priv enum Section { Claims(u64), Specification, Other, Boundary, Body }
 
 priv fn section(s: str) -> Section {
     if incomplete_heading(s) || status_row(s) { return .Boundary }
@@ -81,14 +83,15 @@ priv fn section(s: str) -> Section {
         "listing of claims" | "amendments to the claims" | "in the claims" | "claim listing" |
         "what is claimed" | "it is claimed" | "what is claimed as new is" |
         "having described the invention, what is claimed is" => .Claims(0),
-        "abstract" | "summary" | "background" | "description" | "specification" |
-        "drawings" | "brief description of the drawings" | "detailed description" |
+        "description" | "specification" | "examples" | "detailed description" |
+        "description of the invention" | "detailed description of the invention" |
+        "summary" | "summary of the invention" | "brief summary of the invention" => .Specification,
+        "abstract" | "background" | "drawings" | "brief description of the drawings" |
         "abstract of the disclosure" | "abstract of the invention" |
-        "field of the invention" | "background of the invention" | "summary of the invention" |
-        "brief summary of the invention" | "title of the invention" | "description of the invention" |
-        "detailed description of the invention" | "brief description of the invention" |
+        "field of the invention" | "background of the invention" |
+        "title of the invention" | "brief description of the invention" |
         "remarks" | "remarks/arguments" | "remarks / arguments" | "remarks and arguments" |
-        "notes" | "references" | "examples" => .Other,
+        "notes" | "references" => .Other,
         _ => .Body,
     }
     if end + 1 >= s.len() { return kind }
@@ -280,6 +283,12 @@ priv fn scan_lines(doc: heme.Document, first: u64, after: u64, initially_enabled
                     draft.listing_marker = true
                     continue
                 }
+            },
+            .Specification => {
+                draft.has_specification = true
+                enabled = false
+                reader.active = false
+                continue
             },
             .Other => { enabled = false; reader.active = false; continue },
             .Boundary => {

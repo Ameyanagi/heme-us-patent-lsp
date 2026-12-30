@@ -2,9 +2,9 @@
 
 ## Heme
 
-This project adapts the US grammar, editor integration, example and tests from [Heme Patent Claims at d58630c](https://github.com/Ameyanagi/heme-patent-lsp/commit/d58630c88bd4c84057a5ef593a47add8989da3ba). It uses the [Heme language server framework at 4b8d98a](https://github.com/Ameyanagi/heme-lsp/tree/4b8d98a3406b5c0f436a84c4fa15c7e2d9861f6a).
+This project adapts the US grammar, editor integration, example and tests from [Heme Patent Claims at d58630c](https://github.com/Ameyanagi/heme-patent-lsp/commit/d58630c88bd4c84057a5ef593a47add8989da3ba). It uses the [Heme language server framework at cb17d6c](https://github.com/Ameyanagi/heme-lsp/tree/cb17d6ca482dddbe6fd755289e4db646bbf4c0e1). The decimal arithmetic for measurements is adapted from [Heme JP Patent](https://github.com/Ameyanagi/heme-jp-patent-lsp).
 
-Copyright (c) 2026 Ameyanagi and contributors. Both are available under `MIT OR Apache-2.0`. The repository includes [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE). The packaged extension includes both licenses in `LICENSE.txt`.
+Copyright (c) 2026 Ameyanagi and contributors. All three are available under `MIT OR Apache-2.0`. The repository includes [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE). The packaged extension includes both licenses in `LICENSE.txt`.
 
 ## VS Code language client
 

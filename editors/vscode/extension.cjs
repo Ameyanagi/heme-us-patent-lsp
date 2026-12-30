@@ -10,10 +10,18 @@ const documentSelector = [
   { language, scheme: 'untitled' }
 ]
 
-async function openExample() {
-  const content = await readFile(path.join(__dirname, 'examples', 'dew.uspat'), 'utf8')
+// Both commands select bundled text. Arguments from a keybinding or another
+// extension cannot provide a file, workspace URI or command to run.
+async function openExample(file, focus) {
+  const content = await readFile(path.join(__dirname, 'examples', file), 'utf8')
   const doc = await vscode.workspace.openTextDocument({ language, content })
-  await vscode.window.showTextDocument(doc, { preview: false })
+  const editor = await vscode.window.showTextDocument(doc, { preview: false })
+  if (!focus) return
+  const at = doc.getText().indexOf(focus)
+  if (at < 0) return
+  const point = doc.positionAt(at)
+  editor.selection = new vscode.Selection(point, point)
+  editor.revealRange(editor.selection, vscode.TextEditorRevealType.InCenter)
 }
 
 function showState(status, state) {
@@ -53,7 +61,10 @@ class DraftClient extends LanguageClient {
 let client
 
 exports.activate = async context => {
-  context.subscriptions.push(vscode.commands.registerCommand('heme-us-patent.openExample', openExample))
+  context.subscriptions.push(
+    vscode.commands.registerCommand('heme-us-patent.openExample', () => openExample('dew.uspat')),
+    vscode.commands.registerCommand('heme-us-patent.openSpecification', () => openExample('collector.uspat', 'even more preferably'))
+  )
   const status = vscode.languages.createLanguageStatusItem('heme-us-patent', documentSelector)
   context.subscriptions.push(status)
   status.name = 'Heme US Patent'

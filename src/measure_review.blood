@@ -1,0 +1,121 @@
+namespace uspatentls
+
+priv fn measurement_issue(doc: heme.Document, entries: Vec<MeasureEntry>, item: MeasureEntry) -> Option<heme.Diagnostic> from {} {
+    if !descriptive(item.role) { return .None }
+    let .Interval(inner) = item.value else { return .None }
+    if range_is_reversed(inner) {
+        return .Some(issue(item.range, "empty-measure-range",
+            "The stated bounds for ${item.field} are reversed or exclude every value.", .Warning))
+    }
+    let outer = entries[item.parent?]
+    let .Interval(bounds) = outer.value else { return .None }
+    let edge = match compare_ranges(bounds, inner) {
+        .LowerOutside => "lower bound",
+        .UpperOutside => "upper bound",
+        .BothOutside => "lower and upper bounds",
+        _ => return .None,
+    }
+    let cue = tier_name(item.tier)
+    let message = "For ${item.field}, the “$cue” range extends past the preceding $edge (${outer.raw})."
+    let warning = issue(item.range, "preference-range", move message, .Warning)
+    warning.related_information.push(heme.RelatedInformation {
+        location: doc.location(outer.range)
+        message: "Preceding ${tier_name(outer.tier)} · ${outer.raw}"
+    })
+    .Some(warning)
+}
+
+priv fn compare_preferences(doc: heme.Document, spec: Specification, mut notes: Vec<heme.Diagnostic>) {
+    if notes.len() > WARNING_LIMIT { return }
+    if spec.limited {
+        let start = heme.Position { line: 0, character: 0 }
+        notes.push(issue(heme.Range { start, end: start }, "specification-limit",
+            "Specification review paused above 1024 sections, 4096 measurements or 4096 alternative mentions.", .Information))
+        return
+    }
+    let limit = std.num.min(notes.len() + 24, WARNING_LIMIT)
+    for item in spec.entries {
+        let .Some(note) = measurement_issue(doc, spec.entries, item) else { continue }
+        if notes.len() >= limit {
+            notes.push(issue(item.range, "measurement-warning-limit", "Additional range warnings are hidden.", .Information))
+            return
+        }
+        notes.push(note)
+    }
+}
+
+priv fn measure_at(entries: Vec<MeasureEntry>, pos: heme.Position) -> Option<u64> {
+    let next = std.slice.partition_point(entries, |e| { e.hit.start.at_or_before(pos) })
+    if next == 0 || !entries[next - 1].hit.touches(pos) { return .None }
+    .Some(next - 1)
+}
+
+priv fn same_field(left: MeasureEntry, right: MeasureEntry) -> bool {
+    left.field == right.field && unit_for_value(left.value) == unit_for_value(right.value)
+}
+
+priv fn measurement_caption(item: MeasureEntry) -> str {
+    if item.tier != 0 { return tier_name(item.tier) }
+    if item.role == .Description { return "Base range" }
+    item.source.clone()
+}
+
+priv fn point_summary(bounds: MeasureRange, point: Quantity) -> str {
+    let state = match classify_quantity(bounds, point) {
+        .Below => "below range",
+        .Above => "above range",
+        .Inside => "inside range",
+        .OpenLower => "at excluded lower bound",
+        .OpenUpper => "at excluded upper bound",
+        .UncertainEndpoint => "endpoint inclusion unspecified",
+        .Incompatible => "different units",
+        .Reversed => "empty or reversed range",
+    }
+    if in_range_unit(point, bounds) is .Some(converted) { return "$converted · $state" }
+    state
+}
+
+// Present observed wording and arithmetic, without interpreting the examples
+// as results or suggesting that any of the stated values should be changed.
+priv fn measure_hover(entries: Vec<MeasureEntry>, pos: heme.Position) -> Option<heme.Hover> from {} {
+    let focus = measure_at(entries, pos)?
+    let item = entries[focus]
+    let text = "${item.field} · ${measurement_caption(item)} · line ${item.range.start.line + 1}\n${item.raw}"
+    let rows: u64 = 0
+    for i in 0..entries.len() {
+        let other = entries[i]
+        if i == focus || !same_field(item, other) { continue }
+        if item.value is .Point && other.value is .Point { continue }
+        if rows >= 12 { text.push("\nMore matches in Find All References."); break }
+        let caption = measurement_caption(other)
+        text.push("\n$caption · ${other.raw}")
+        if item.value is .Interval(bounds) && other.value is .Point(point) {
+            text.push(" · ${point_summary(bounds, point)}")
+        } else if item.value is .Point(point) && other.value is .Interval(bounds) {
+            text.push(" · ${point_summary(bounds, point)}")
+        }
+        text.push(" (line ${other.range.start.line + 1})")
+        rows += 1
+    }
+    if rows > 0 { text.push("\n\nMatches use the same property name. Check conditions in the draft.") }
+    .Some(heme.Hover { text, range: .Some(item.hit) })
+}
+
+priv fn measure_locations(entries: Vec<MeasureEntry>, doc: heme.Document, pos: heme.Position,
+    definitions: bool, include: bool) -> Option<Vec<heme.Location>> from {} {
+    let focus = measure_at(entries, pos)?
+    let item = entries[focus]
+    if definitions && item.parent is .Some(parent) { return .Some([doc.location(entries[parent].range)]) }
+    let result: Vec<heme.Location> = []
+    for i in 0..entries.len() {
+        let other = entries[i]
+        if !same_field(item, other) || (!include && i == focus) { continue }
+        if definitions {
+            if descriptive(item.role) && item.value is .Interval {
+                if !(other.value is .Point) { continue }
+            } else if !descriptive(other.role) || other.tier != 0 || !(other.value is .Interval) { continue }
+        }
+        result.push(doc.location(other.range))
+    }
+    .Some(move result)
+}

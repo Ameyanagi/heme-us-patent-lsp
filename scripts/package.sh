@@ -30,7 +30,9 @@ archive="$PWD/dist/heme-us-patent-linux-x64.vsix"
 )
 unzip -p "$archive" extension/bin/heme-us-patent-lsp | cmp - editors/vscode/bin/heme-us-patent-lsp
 unzip -p "$archive" extension/extension.cjs | cmp - editors/vscode/extension.cjs
-unzip -p "$archive" extension/examples/dew.uspat | cmp - examples/dew.uspat
+for name in dew collector; do
+  unzip -p "$archive" "extension/examples/$name.uspat" | cmp - "examples/$name.uspat"
+done
 for translation in package.nls.json package.nls.ja.json; do
   unzip -p "$archive" "extension/$translation" | cmp - "editors/vscode/$translation"
 done

@@ -1,11 +1,12 @@
 {
-  "extension.description": "Navigate and check claim references in local US patent claim drafts.",
+  "extension.description": "Review measurements, alternatives and numbered claims in local US patent drafts.",
   "command.openExample": "Open Example",
+  "command.openSpecification": "Open Specification Example",
   "status.starting": "Heme US Patent starting",
   "status.active": "Heme US Patent active",
   "status.stopped": "Heme US Patent stopped",
   "status.excluded": "Heme US Patent inactive",
-  "status.detail": "Local structural checks for claim references in this draft.",
+  "status.detail": "Local checks for ranges, examples and claim references in this draft.",
   "status.unavailable": "Local structural checks are unavailable. See Heme US Patent in Output.",
-  "status.conflict": "This .jppat file is excluded. Use .uspat for a US claim draft."
+  "status.conflict": "This .jppat file is excluded. Use .uspat for a US patent draft."
 }

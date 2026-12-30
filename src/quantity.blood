@@ -1,0 +1,282 @@
+namespace uspatentls
+
+// The exact decimal arithmetic is adapted from Heme JP Patent. The English
+// range grammar below has no dependency on that package or its parser.
+
+@derive(Copy, Eq, Show)
+priv enum Relation { Below, Inside, Above, OpenLower, OpenUpper, UncertainEndpoint, Incompatible, Reversed }
+
+@derive(Copy, Eq, Show)
+priv enum Nesting { Within, LowerOutside, UpperOutside, BothOutside, Uncertain, Incompatible, Reversed }
+
+@derive(Copy, Eq)
+priv enum MeasureUnit { Scalar, Nanometer, Micrometer, Millimeter, Percent, WeightPercent, MolPercent, Celsius }
+
+@derive(Copy, Eq)
+priv enum MeasureEdge { Closed, Open, Unspecified }
+
+// Every nonzero value has exactly 19 digits in its padded significand.
+// Compare exponents first, then significands. Scaling a length only shifts
+// the exponent, so conversion cannot overflow or round across an endpoint.
+@derive(Copy)
+priv struct Quantity {
+    negative: bool
+    significand: u64
+    exponent: i64
+    unit: MeasureUnit
+}
+
+@derive(Copy)
+priv struct MeasureRange {
+    lower: Quantity
+    upper: Quantity
+    start: MeasureEdge
+    end: MeasureEdge
+}
+
+priv fn measure_text(input: str) -> Option<str> from {} {
+    if input.len() > 512 { return .None }
+    let out = ""
+    for c in input.chars() {
+        // Full-width ASCII digits, punctuation and letters. Preserve spaces
+        // between tokens so "1 2" and "m m" never become a number or a unit.
+        if c >= 0xff01 && c <= 0xff5e { out.push_scalar(c - 0xfee0) }
+        else if c == 0x2009 || c == 0x202f { out.push(" ") }
+        else if c == 0x2212 { out.push("-") }
+        else if c == 0xb5 || c == 0x3bc { out.push("u") }
+        else { out.push_char(c) }
+    }
+    .Some(out)
+}
+
+// The cursor always points at a token boundary after horizontal whitespace.
+priv fn measure_take(s: str, mut at: u64, token: str) -> bool {
+    if !s.matches_at(at, token) { return false }
+    at = spaces(s, at + token.len())
+    true
+}
+
+priv fn measure_unit(s: str, mut at: u64) -> Option<MeasureUnit> {
+    if measure_take(s, mut at, "nm") { return .Some(.Nanometer) }
+    if measure_take(s, mut at, "um") { return .Some(.Micrometer) }
+    if measure_take(s, mut at, "mm") { return .Some(.Millimeter) }
+    if measure_take(s, mut at, "℃") || measure_take(s, mut at, "°C") { return .Some(.Celsius) }
+    if measure_take(s, mut at, "%") { return .Some(.Percent) }
+    if measure_take(s, mut at, "wt") {
+        if !measure_take(s, mut at, "%") { return .None }
+        return .Some(.WeightPercent)
+    }
+    if measure_take(s, mut at, "mol") {
+        if !measure_take(s, mut at, "%") { return .None }
+        return .Some(.MolPercent)
+    }
+    // The caller requires an operator or end of input immediately here.
+    .Some(.Scalar)
+}
+
+priv fn measure_value(s: str, mut at: u64) -> Option<Quantity> from {} {
+    let negative = s.matches_at(at, "-")
+    if negative || s.matches_at(at, "+") { at += 1 }
+    let count = 0u64
+    let significand = 0u64
+    let exponent = 0i64
+    let fraction = false
+    while at < s.len() {
+        let c = s.byte(at)
+        if c == '.' && count > 0 && !fraction {
+            fraction = true
+        } else if std.text.is_ascii_digit(c) {
+            // 10^19 - 1 fits in a u64. Reject excess digits before math.
+            if count == 19 { return .None }
+            significand = significand * 10 + (c.to_u64() - 48)
+            if fraction { exponent -= 1 }
+            count += 1
+        } else { break }
+        at += 1
+    }
+    if count == 0 || (fraction && exponent == 0) { return .None }
+    while significand != 0 && significand < 1_000_000_000_000_000_000 {
+        significand *= 10
+        exponent -= 1
+    }
+    at = spaces(s, at)
+    let unit = measure_unit(s, mut at)?
+    .Some(Quantity { negative: negative && significand != 0, significand, exponent, unit })
+}
+
+priv fn parse_quantity(input: str) -> Option<Quantity> from {} {
+    let s = measure_text(input)?
+    let at = spaces(s, 0)
+    let point = measure_value(s, mut at)?
+    if at != s.len() || point.unit == .Scalar { return .None }
+    .Some(point)
+}
+
+priv fn measure_family(unit: MeasureUnit) -> MeasureUnit {
+    match unit {
+        .Millimeter | .Micrometer => .Nanometer,
+        _ => unit,
+    }
+}
+
+// English operators must be separate words. Case folding applies to the
+// words only. Unit case is significant (mm is not MM).
+priv fn measure_word(s: str, mut at: u64, token: str) -> bool {
+    if at > 0 && !is_space(s, s.floor_char_boundary(at - 1)) { return false }
+    let .Some(end) = after_word(s, at, token) else { return false }
+    at = spaces(s, end)
+    true
+}
+
+priv fn lower_edge(s: str, mut at: u64) -> MeasureEdge {
+    if measure_word(s, mut at, "at least") || measure_word(s, mut at, "not less than") { return .Closed }
+    if measure_word(s, mut at, "greater than") || measure_word(s, mut at, "more than") { return .Open }
+    .Unspecified
+}
+
+priv fn upper_edge(s: str, mut at: u64) -> MeasureEdge {
+    if measure_word(s, mut at, "at most") || measure_word(s, mut at, "no more than") ||
+        measure_word(s, mut at, "not more than") { return .Closed }
+    if measure_word(s, mut at, "less than") || measure_word(s, mut at, "below") { return .Open }
+    .Unspecified
+}
+
+priv fn parse_measure_range(input: str) -> Option<MeasureRange> from {} {
+    let s = measure_text(input)?
+    let at = spaces(s, 0)
+    let between = measure_word(s, mut at, "between")
+    let from = !between && measure_word(s, mut at, "from")
+    let start = if between || from { MeasureEdge.Unspecified } else { lower_edge(s, mut at) }
+    let lower = measure_value(s, mut at)?
+    let end = MeasureEdge.Unspecified
+    if start != .Unspecified {
+        let _ = measure_take(s, mut at, ",")
+        if !measure_word(s, mut at, "and") && !measure_word(s, mut at, "but") { return .None }
+        end = upper_edge(s, mut at)
+        if end == .Unspecified { return .None }
+    } else if between {
+        if !measure_word(s, mut at, "and") { return .None }
+    } else if measure_word(s, mut at, "to") {
+        end = upper_edge(s, mut at)
+    } else {
+        if from || (!measure_take(s, mut at, "–") && !measure_take(s, mut at, "-")) { return .None }
+        // For signed values, use words to distinguish a minus from a separator.
+        if at >= s.len() || !std.text.is_ascii_digit(s.byte(at)) { return .None }
+    }
+    let upper = measure_value(s, mut at)?
+    if start == .Unspecified && end == .Unspecified && at < s.len() {
+        let _ = measure_take(s, mut at, ",")
+        if measure_word(s, mut at, "inclusive") { start = .Closed }
+        else if measure_word(s, mut at, "exclusive") { start = .Open }
+        else { return .None }
+        end = start
+    }
+    // A shared unit may follow the second number. Never infer a missing
+    // final unit or apply a unit from another sentence.
+    if lower.unit == .Scalar { lower.unit = upper.unit }
+    if at != s.len() || upper.unit == .Scalar || measure_family(lower.unit) != measure_family(upper.unit) { return .None }
+    .Some(MeasureRange { lower, upper, start, end })
+}
+
+priv fn length_shift(unit: MeasureUnit) -> i64 {
+    match unit {
+        .Millimeter => 6,
+        .Micrometer => 3,
+        _ => 0,
+    }
+}
+
+priv fn measure_exponent(q: Quantity) -> i64 { q.exponent + length_shift(q.unit) }
+
+// Move the decimal separator in the digit string. Even the largest mm
+// value can be written in nm without multiplying the stored significand.
+priv fn in_range_unit(point: Quantity, bounds: MeasureRange) -> Option<str> from {} {
+    let unit = bounds.lower.unit
+    if unit == point.unit || measure_family(point.unit) != .Nanometer { return .None }
+    let label = match unit {
+        .Nanometer => "nm",
+        .Micrometer => "µm",
+        .Millimeter => "mm",
+        _ => return .None,
+    }
+    if point.significand == 0 { return .Some("0 $label") }
+    let raw = "${point.significand}"
+    let split = raw.len().to_i64() + measure_exponent(point) - length_shift(unit)
+    let out = if point.negative { "-" } else { "" }
+    if split <= 0 {
+        out.push("0.")
+        for _ in 0..(0i64 - split).to_u64() { out.push("0") }
+    } else {
+        let count = split.to_u64()
+        out.push(raw[..std.num.min(count, raw.len())])
+        for _ in raw.len()..count { out.push("0") }
+    }
+    let end = raw.len()
+    while end > 0 && raw.byte(end - 1) == '0' { end -= 1 }
+    if split < end.to_i64() {
+        if split > 0 { out.push(".") }
+        out.push(raw[std.num.max(split, 0i64).to_u64()..end])
+    }
+    out.push(" $label")
+    .Some(out)
+}
+
+// Called only for compatible units. Zero has no significant exponent.
+priv fn measure_order(a: Quantity, b: Quantity) -> std.Ordering {
+    if a.negative != b.negative { return if a.negative { .Less } else { .Greater } }
+    if a.significand == 0 || b.significand == 0 { return std.Ord.cmp(a.significand, b.significand) }
+    let left = if a.negative { b } else { a }
+    let right = if a.negative { a } else { b }
+    let order = std.Ord.cmp(measure_exponent(left), measure_exponent(right))
+    if order != .Equal { return order }
+    std.Ord.cmp(left.significand, right.significand)
+}
+
+// Equal inclusive bounds describe a single value. Excluding that value
+// explicitly leaves an empty interval, just as crossing the bounds does.
+priv fn range_is_reversed(bounds: MeasureRange) -> bool {
+    match measure_order(bounds.lower, bounds.upper) {
+        .Less => false,
+        .Greater => true,
+        .Equal => bounds.start == .Open || bounds.end == .Open,
+    }
+}
+
+priv fn classify_quantity(bounds: MeasureRange, point: Quantity) -> Relation {
+    if range_is_reversed(bounds) { return .Reversed }
+    if measure_family(bounds.lower.unit) != measure_family(point.unit) { return .Incompatible }
+    let low = measure_order(point, bounds.lower)
+    let high = measure_order(point, bounds.upper)
+    if low == .Less { return .Below }
+    if high == .Greater { return .Above }
+    if low == .Equal && bounds.start == .Open { return .OpenLower }
+    if high == .Equal && bounds.end == .Open { return .OpenUpper }
+    if (low == .Equal && bounds.start == .Unspecified) ||
+        (high == .Equal && bounds.end == .Unspecified) { return .UncertainEndpoint }
+    .Inside
+}
+
+@derive(Copy, Eq)
+priv enum EdgeFit { Within, Outside, Uncertain }
+
+// The comparison points inward on both sides. At equal values, a closed
+// outer bound admits either inner endpoint, and an open inner bound cannot
+// violate the outer endpoint even when its inclusion is unspecified.
+priv fn measure_fit(inward: std.Ordering, outer: MeasureEdge, inner: MeasureEdge) -> EdgeFit {
+    if inward == .Less { return .Outside }
+    if inward == .Greater || outer == .Closed || inner == .Open { return .Within }
+    if outer == .Open && inner == .Closed { return .Outside }
+    .Uncertain
+}
+
+priv fn compare_ranges(outer: MeasureRange, inner: MeasureRange) -> Nesting {
+    if range_is_reversed(outer) || range_is_reversed(inner) { return .Reversed }
+    if measure_family(outer.lower.unit) != measure_family(inner.lower.unit) { return .Incompatible }
+    let low = measure_fit(measure_order(inner.lower, outer.lower), outer.start, inner.start)
+    let high = measure_fit(measure_order(outer.upper, inner.upper), outer.end, inner.end)
+    if low == .Outside && high == .Outside { return .BothOutside }
+    if low == .Outside { return .LowerOutside }
+    if high == .Outside { return .UpperOutside }
+    if low == .Uncertain || high == .Uncertain { return .Uncertain }
+    .Within
+}

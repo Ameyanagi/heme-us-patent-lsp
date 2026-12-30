@@ -1,0 +1,38 @@
+# Fictional drafting exercise. All dimensions are hypothetical.
+# No device was built or tested. The examples describe design choices.
+
+Dew Collector with a Detachable Witness Tab
+
+Detailed Description
+[0001] A sloped plate guides water along a set of grooves into a removable tray. A narrow tab extends from the upper edge of the plate. A groove in the tab continues one of the grooves in the plate.
+
+[0002] A coating covers the floors of both grooves. The tab can be detached along a score line to expose a cross section of its groove. In this description, coating thickness means the distance normal to the groove floor at its centerline after drying.
+
+[0003] For example, the plate material may be copper, aluminum, stainless steel, brass, or titanium.
+
+[0004] The coating thickness is at least 10 µm and less than 30 µm,
+    preferably 12 to 25 µm inclusive,
+    more preferably 15 to 22 µm inclusive,
+    and even more preferably 17 to 20 µm inclusive.
+
+Embodiment A
+[0005] A score line crosses the full width of the tab. The plate material is copper. The coating thickness is 20 µm.
+
+Alternative Embodiment B
+[0006] Two slots leave a narrow bridge between the plate and the tab. The plate material is stainless steel. The coating thickness is 0.028 mm.
+
+Example 1
+[0007] A straight score line separates the tab from the plate. The plate material is copper. The coating thickness is 12 µm.
+
+Alternative Example 2
+[0008] Two slots define a central bridge. The plate material is aluminum. The coating thickness is 18000 nm.
+
+Comparative Example 1
+[0009] A second plate has the same slot layout. The plate material is brass. The coating thickness is 30 µm.
+
+What is claimed is:
+1. A dew collector comprising a plate having a groove, a detachable tab having a continuation of the groove, and a coating on a floor of the groove and on a floor of the continuation.
+
+2. The dew collector of claim 1, wherein the coating thickness is at least 10 µm and less than 30 µm.
+
+3. The dew collector of claim 2, wherein the tab is connected to the plate by a bridge between two slots.
