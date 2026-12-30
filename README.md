@@ -138,7 +138,7 @@ scripts/fetch.sh
 blood build --frozen --release -o heme-us-patent-lsp
 ```
 
-Quick Fixes require [Heme's versioned edit support](https://github.com/Ameyanagi/heme-lsp/blob/4fb9c4c58c669187d8344fdc48f63712a4eedec2/docs/actions.md). The client must advertise `textDocument.codeAction.codeActionLiteralSupport` and `workspace.workspaceEdit.documentChanges`. The VS Code client discards a pending response if the document closes, its language or version changes, or the request is canceled.
+Quick Fixes require [Heme's versioned edit support](https://github.com/Ameyanagi/heme-lsp/blob/727b3f4560408020fdb3116658b3df61c8a6fe80/docs/actions.md). The client must advertise `textDocument.codeAction.codeActionLiteralSupport` and `workspace.workspaceEdit.documentChanges`. The VS Code client discards a pending response if the document closes, its language or version changes, or the request is canceled.
 
 ## Verify a clean checkout
 
