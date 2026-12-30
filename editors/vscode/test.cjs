@@ -359,8 +359,12 @@ function checkDefaults(doc) {
     assert.equal(editor.get('unicodeHighlight.ambiguousCharacters'), true)
   }
   const allowed = editor.get('unicodeHighlight.allowedCharacters')
+  for (const char of '–—‘’“”') {
+    assert.equal(allowed[char], doc.languageId === sample.id ? true : undefined,
+      `Unexpected punctuation setting for ${doc.languageId} and ${char}`)
+  }
   assert.equal(allowed['\u3000'], undefined)
-  for (const char of ['\u202e', '\u2066', '\u200b']) assert.notEqual(allowed[char], true)
+  for (const char of ['\u202e', '\u2066', '\u200b', '\u200d', '\u00ad', 'а']) assert.notEqual(allowed[char], true)
 }
 
 function checkCommands(extension) {
@@ -371,10 +375,19 @@ function checkCommands(extension) {
   const events = [`onLanguage:${sample.id}`, `onCommand:${sample.command}`]
   assert.deepEqual([...activationEvents].sort(), events.sort())
   const japanese = JSON.parse(fs.readFileSync(path.join(extension.extensionPath, 'package.nls.ja.json'), 'utf8'))
+  const english = JSON.parse(fs.readFileSync(path.join(extension.extensionPath, 'package.nls.json'), 'utf8'))
+  const messages = /^ja(?:-|$)/i.test(vscode.env.language) ? japanese : english
+  assert.deepEqual(Object.keys(english).sort(), Object.keys(japanese).sort())
+  assert.equal(extension.packageJSON.description, messages['extension.description'])
+  for (const key of ['extension.description', 'status.starting', 'status.active', 'status.stopped',
+    'status.excluded', 'status.detail', 'status.unavailable', 'status.conflict']) {
+    assert.ok(english[key]?.length && japanese[key]?.length && english[key] !== japanese[key], key)
+  }
   const item = contributes.commands.find(item => item.command === sample.command)
   assert.equal(item.category, 'Heme US Patent')
-  assert.equal(item.title.original ?? item.title, sample.title)
   const title = manifest.contributes.commands.find(c => c.command === sample.command).title
+  assert.equal(english[title.slice(1, -1)], sample.title)
+  assert.equal(item.title.value ?? item.title, messages[title.slice(1, -1)])
   assert.match(japanese[title.slice(1, -1)], /開く/)
 }
 

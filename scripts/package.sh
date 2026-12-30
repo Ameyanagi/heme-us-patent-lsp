@@ -35,4 +35,8 @@ for translation in package.nls.json package.nls.ja.json; do
   unzip -p "$archive" "extension/$translation" | cmp - "editors/vscode/$translation"
 done
 unzip -p "$archive" extension/node_modules/vscode-languageclient/package.json >/dev/null
+if unzip -Z1 "$archive" | grep -E '^extension/test\.cjs$|^extension/node_modules/.*\.(ts|map|tsbuildinfo)$'; then
+  echo "The VSIX contains development files." >&2
+  exit 1
+fi
 unzip -p "$archive" extension/LICENSE.txt | grep -F "MIT OR Apache-2.0" >/dev/null

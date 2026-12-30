@@ -4,6 +4,7 @@ const vscode = require('vscode')
 const { LanguageClient, RevealOutputChannelOn, State, TransportKind } = require('vscode-languageclient/node')
 
 const language = 'heme-patent-us'
+const messages = /^ja(?:-|$)/i.test(vscode.env.language) ? require('./package.nls.ja.json') : require('./package.nls.json')
 const documentSelector = [
   { language, scheme: 'file' },
   { language, scheme: 'untitled' }
@@ -16,15 +17,18 @@ async function openExample() {
 }
 
 function showState(status, state) {
+  // The language selector also matches a manual override of a .jppat file.
+  // VS Code has already decoded the path and separated the query/fragment.
+  const excluded = vscode.window.activeTextEditor?.document.uri.path.toLowerCase().endsWith('.jppat')
   const starting = state === State.Starting
   const active = state === State.Running
   const { Information, Warning } = vscode.LanguageStatusSeverity
-  status.busy = starting
-  status.severity = starting || active ? Information : Warning
-  status.text = starting ? 'Heme US Patent starting' : active ? 'Heme US Patent active' : 'Heme US Patent stopped'
-  status.detail = starting || active
-    ? 'Local structural checks for claim references in this draft.'
-    : 'Local structural checks are unavailable. See Heme US Patent in Output.'
+  status.busy = starting && !excluded
+  status.severity = excluded || starting || active ? Information : Warning
+  const key = excluded ? 'excluded' : starting ? 'starting' : active ? 'active' : 'stopped'
+  status.text = messages[`status.${key}`]
+  status.detail = excluded ? messages['status.conflict']
+    : starting || active ? messages['status.detail'] : messages['status.unavailable']
 }
 
 // Every fix applies to this one draft. Discard a late response if the
@@ -68,6 +72,7 @@ exports.activate = async context => {
     }
   )
   context.subscriptions.push(client.onDidChangeState(({ newState }) => showState(status, newState)))
+  context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(() => showState(status, client.state)))
   try {
     await client.start()
   } catch {

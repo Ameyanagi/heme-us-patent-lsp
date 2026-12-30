@@ -1,3 +1,11 @@
 {
-  "command.openExample": "米国の請求項のサンプルを開く"
+  "extension.description": "米国特許の請求項の草稿で参照先を確認し、該当する請求項へ移動できます。",
+  "command.openExample": "米国の請求項のサンプルを開く",
+  "status.starting": "Heme US Patent を起動中",
+  "status.active": "Heme US Patent は動作中です",
+  "status.stopped": "Heme US Patent は停止中です",
+  "status.excluded": "Heme US Patent の対象外です",
+  "status.detail": "この草稿内の請求項の参照関係をローカルで確認します。",
+  "status.unavailable": "参照関係を確認できません。出力パネルの Heme US Patent をご覧ください。",
+  "status.conflict": ".jppat ファイルは対象外です。米国形式の草稿には .uspat をお使いください。"
 }

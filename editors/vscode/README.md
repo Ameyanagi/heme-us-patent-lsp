@@ -26,6 +26,8 @@ Open a local `.uspat` file. In an unsaved editor, a local `.txt` file or a file 
 
 Each draft has a separate index. Choose a claim in **Outline** to jump to its heading. Hover over a number for a preview. Press **Ctrl+Space** after `claim ` for earlier numbers. Prose wraps by default. Hover over **Language Status** near the language name to see whether local checks are starting, active or stopped.
 
+The status explains when a `.jppat` filename excludes a draft. Status messages and the example command are available in English and Japanese. US mode allows en and em dashes and curly quotation marks in Unicode highlighting, while keeping other Unicode settings in effect.
+
 Quick Fixes preserve digit width and show up to four earlier headings in document order. You decide which reference is appropriate. Ranges, groups, status labels and ambiguous references can suppress these choices.
 
 This extension runs in Restricted Mode. It starts the bundled Linux x64 server over standard I/O, with no workspace command. The server works offline on the text supplied by the editor.

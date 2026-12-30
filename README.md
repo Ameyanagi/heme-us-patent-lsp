@@ -44,7 +44,9 @@ Press **Ctrl+Shift+P** and choose **Heme US Patent: Open Example**. The command 
 
 Open a local `.uspat` file. For an unsaved draft, press **Ctrl+N**, then **Ctrl+K**, **M** and select **US Patent Claims**. The same language picker works on a local `.txt` file or an extensionless file. Plain text stays inactive by default. Switching back to **Plain Text** clears the warnings.
 
-Hover over the **Language Status** icon near the language name to see whether the service is starting, active or stopped. Prose wraps by default in this mode. VS Code's Unicode highlighting settings remain unchanged.
+Hover over **Language Status** near the language name to see whether the service is starting, active or stopped. Manually choosing US mode on a `.jppat` file shows an inactive status and explains the exclusion. The extension description, example command and status messages are available in English and Japanese.
+
+US Patent Claims mode wraps prose and allows six punctuation marks in Unicode highlighting by default. These are the en dash (–), em dash (—), single quotation marks (‘ ’) and double quotation marks (“ ”). Other Unicode settings, including highlights for invisible and bidirectional controls, remain in effect. The extension does not write settings files.
 
 The client activates on the US draft language or the example command. It sends only `file` and `untitled` documents in that language. The server requires the explicit language ID `heme-patent-us`. A conflicting `.jppat` suffix also excludes a draft, even if a client sends the US language ID. The server checks the URI string without opening files.
 
@@ -108,9 +110,11 @@ scripts/fetch.sh
 blood check --frozen
 blood lint --frozen
 blood test --frozen --engine native
+blood test --frozen --engine vm
 blood test --frozen --engine native --seeds 4096
 blood test --frozen --release
 blood test --frozen --asan
+blood test --frozen --ubsan
 scripts/package.sh
 scripts/test-vscode.sh
 scripts/test-vscode.sh --packaged

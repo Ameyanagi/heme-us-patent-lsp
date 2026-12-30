@@ -1,14 +1,15 @@
 {
   "name": "heme-us-patent",
   "displayName": "Heme US Patent",
-  "description": "Navigate and check claim references in local US patent claim drafts.",
+  "description": "%extension.description%",
   "version": "0.1.0",
   "publisher": "ameyanagi",
   "private": true,
   "license": "(MIT OR Apache-2.0)",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Ameyanagi/heme-us-patent-lsp.git"
+    "url": "https://github.com/Ameyanagi/heme-us-patent-lsp.git",
+    "directory": "editors/vscode"
   },
   "files": [
     "LICENSE.txt",
@@ -18,7 +19,11 @@
     "package.nls.json",
     "package.nls.ja.json",
     "examples/dew.uspat",
-    "node_modules/**"
+    "node_modules/**/*.js",
+    "node_modules/**/*.json",
+    "node_modules/**/License.txt",
+    "node_modules/**/LICENSE.md",
+    "node_modules/**/LICENSE"
   ],
   "engines": {
     "vscode": "^1.91.0"
@@ -44,7 +49,15 @@
     ],
     "configurationDefaults": {
       "[heme-patent-us]": {
-        "editor.wordWrap": "on"
+        "editor.wordWrap": "on",
+        "editor.unicodeHighlight.allowedCharacters": {
+          "–": true,
+          "—": true,
+          "‘": true,
+          "’": true,
+          "“": true,
+          "”": true
+        }
       }
     },
     "languages": [

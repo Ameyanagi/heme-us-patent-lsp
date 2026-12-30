@@ -37,6 +37,7 @@ jobs:
       - run: blood test --frozen --engine native --seeds 4096
       - run: blood test --frozen --release
       - run: blood test --frozen --asan
+      - run: blood test --frozen --ubsan
       - run: scripts/package.sh
       - run: scripts/ci-vscode.sh
       - name: Test US drafts in an isolated VS Code profile
