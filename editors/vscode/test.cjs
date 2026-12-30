@@ -29,18 +29,27 @@ async function fixes(doc, selection, kind = 'quickfix') {
 
 // VS Code cancels pending actions when its provider registry changes during
 // startup. A late cancellation can turn three returned actions into [].
-// Repeat only a positive lookup, once, on the very same document version.
+// Several registrations may overlap startup. Wait at most 600 ms in total
+// between attempts, only for expected actions on the unchanged draft.
 // https://github.com/microsoft/vscode/blob/5333c1dd678257d8b3d71cbd683e0923ad2d3d0d/src/vs/editor/contrib/codeAction/browser/codeAction.ts#L143-L148
 async function offeredFixes(doc, selection) {
-  const version = doc.version
-  try {
-    const actions = await fixes(doc, selection)
-    if (actions.length) return actions
-  } catch (error) {
-    if (error?.name !== 'Canceled') throw error
+  const { version, languageId } = doc
+  assert.equal(languageId, sample.id)
+  const checkSnapshot = () => assert.ok(!doc.isClosed && doc.version === version && doc.languageId === languageId,
+    'The draft must stay open and unchanged during a Quick Fix lookup')
+  for (const delay of [0, 40, 80, 160, 320]) {
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay))
+    checkSnapshot()
+    let actions
+    try {
+      actions = await fixes(doc, selection)
+    } catch (error) {
+      if (error?.name !== 'Canceled' && error?.name !== 'Cancelled') throw error
+    }
+    checkSnapshot()
+    if (actions?.length) return actions
   }
-  assert.ok(!doc.isClosed && doc.version === version && doc.languageId === sample.id)
-  return fixes(doc, selection)
+  return []
 }
 
 async function exerciseQuickFix(doc, warning, outline) {
@@ -314,8 +323,10 @@ async function restartServer(extension, doc) {
   }, 'The language client should replace its stopped child exactly once')
   // A new PID alone cannot confirm initialization, provider registration
   // or synchronization of drafts that were open before the restart.
-  await waitFor(async () => (await offeredFixes(doc, range)).length > 0,
-    'The replacement server should offer Quick Fixes on the original open draft')
+  await waitFor(async () => (await run('DocumentSymbol', doc.uri))?.length === 5,
+    'The replacement server should index the original open draft')
+  assert.equal((await offeredFixes(doc, range)).length, 3,
+    'The replacement server should offer all three Quick Fixes on the original open draft')
 }
 
 function checkDefaults(doc) {

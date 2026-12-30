@@ -33,6 +33,7 @@ jobs:
       - run: blood check --frozen
       - run: blood lint --frozen
       - run: blood test --frozen --engine native
+      - run: blood test --frozen --engine vm
       - run: blood test --frozen --engine native --seeds 4096
       - run: blood test --frozen --release
       - run: blood test --frozen --asan
