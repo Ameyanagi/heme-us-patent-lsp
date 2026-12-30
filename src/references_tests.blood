@@ -1,0 +1,181 @@
+namespace uspatentls
+
+test "wrapped lists preserve duplicate detection and span a missing interior number" {
+    let draft = us("1. A bracket.\n3. A panel.\n4. The case of claims 1 through\n   3 or\n   1.")
+    let warnings = diagnostics(draft)
+    assert draft.claims.len() == 3 && draft.links.len() == 2
+    assert warnings.len() == 2
+    assert warnings[0].code == .Some("missing-claim") && warnings[0].message.contains("Claim 2")
+    assert warnings[0].range == span(draft.links[0])
+    assert warnings[0].range.start.line == 2 && warnings[0].range.end.line == 3
+    assert warnings[1].code == .Some("repeated-reference")
+    assert warnings[1].range.start.line == 4
+}
+
+test "wrapped completion follows several consecutive lines" {
+    let doc = heme.Document.new("untitled:7", US_LANGUAGE.clone(), 1,
+        "1. A clip.\n2. A strap.\n3. A lock.\n4. The case of claims\n  1 or\n  2 or \n  3.", .Utf16)
+    let draft = parse(doc)
+    assert draft.claims.len() == 4 && draft.links.len() == 3
+    assert diagnostics(draft).is_empty()
+    for line in 4..7 {
+        let choices = suggestions(doc, draft, heme.Position { line, character: 2 })
+        assert choices is .Some(list) && list.items.len() == 3
+    }
+    let mid = suggestions(doc, draft, heme.Position { line: 5, character: 7 })
+    assert mid is .Some(list) && list.items.len() == 3
+}
+
+test "a comment ends a pending citation even if the next line looks like its number" {
+    let draft = us("1. A broken phrase of claim // note\n   2.\n   A plate.\n3. A kit of claim\n# No continuation\n 4.\n A clip.")
+    assert draft.claims.len() == 4 && draft.links.is_empty()
+}
+
+test "wrap points do not change citation IDs, owners or first missing target" (seed: u64, mut t: std.Tape) {
+    let intro = "1. A lamp.\n2. A base.\n4. A switch.\n6. A clip.\n7. A frame of claims "
+    let words = ["1, ", "2, or ", "4 through ", "6."]
+    let endings = ["\n ", "\r\n\t", "\r　", "\n", " "]
+    let text = intro
+    for word in words {
+        text.push(endings[t.pick(endings.len())])
+        text.push(word)
+    }
+    text.push(" // trial $seed")
+    let draft = draft_of(text, .Utf16)
+    assert draft.claims.len() == 5 && draft.links.len() == 3
+    assert draft.links[0].first.id == 1 && draft.links[1].first.id == 2
+    assert draft.links[2].first.id == 4 && draft.links[2].last.id == 6
+    for link in draft.links { assert link.owner == 7 }
+    let warnings = diagnostics(draft)
+    assert warnings.len() == 1 && warnings[0].range == span(draft.links[2])
+    assert warnings[0].message.contains(label(5))
+}
+
+test "US claim ranges stay intact before a following clause" {
+    for phrase in ["1 to 3 characterized in that the lens is green.", "1 to 3 when used outdoors.",
+        "1-3 whereby the lamp turns.", "1-3 being a casing.", "1 to 3 additionally comprising a lid.",
+        "1 to 3 characterised in that the lamp is blue.", "1 through\n  3 characterized in that the lens is green."] {
+        let draft = us("1. A lamp.\n2. A lens.\n3. A lid.\n4. The lamp of claims $phrase")
+        assert draft.links.len() == 1 && draft.links[0].first.id == 1 && draft.links[0].last.id == 3
+        assert mention(draft.links[0], 2) == .Some(span(draft.links[0]))
+        assert diagnostics(draft).is_empty()
+    }
+    let missing = us("1. A lamp.\n10. A lamp of claims 1 to 9 additionally comprising a handle.")
+    let warnings = diagnostics(missing)
+    assert warnings.len() == 1 && warnings[0].message.contains("Claim 10 refers to Claim 2,")
+    assert warnings[0].range == span(missing.links[0])
+}
+
+test "units and dash parentheticals cannot masquerade as range endpoints" {
+    for phrase in ["1 to 10 mm thick.", "1—25 mm wide—comprising a lid.", "1—25 °C—wherein the lid is red.",
+        "1 to\n  20 wt% filler.", "1 to 12 screws.", "1 to 3.5 mm.", "1-3-inch strips.", "1 through 5 holes."] {
+        let draft = us("1. A shade.\n2. A shade of claim $phrase")
+        assert draft.links.len() == 1 && draft.links[0].last.id == 1
+        assert diagnostics(draft).is_empty()
+    }
+}
+
+test "an adjacent measurement interval does not contribute its first number as a list item" {
+    for phrase in ["1 and 3–5 mm wide.", "1, 3 to 5 wt% compound.", "1 or 3-5 screws.",
+        "1 and 3.5-6 mm wide.", "1 to 10 in. thick.", "1, 20 to 25 °C."] {
+        let draft = us("1. A base.\n2. The base of claims $phrase")
+        assert draft.links.len() == 1 && draft.links[0].last.id == 1
+        assert diagnostics(draft).is_empty()
+    }
+    for phrase in ["1 and 20–30 mm spacing.", "1 and 10 to 20 °C.", "1, or 2-4 inch strips."] {
+        let draft = us("1. A base.\n2. The base of claim $phrase")
+        assert draft.links.len() == 1 && draft.links[0].last.id == 1
+        assert diagnostics(draft).is_empty()
+    }
+    let real = us("1. A lamp.\n2. A hood.\n3. A lens.\n4. A lamp of claims 1 and 2 to 3 additionally comprising a lens.")
+    assert real.links.len() == 2 && real.links[1].first.id == 2 && real.links[1].last.id == 3
+    assert diagnostics(real).is_empty()
+}
+
+test "closing quotation marks retain the final alternative" {
+    for phrase in [r#""claim 1 or 2""#, "“claim 1 or 2”", "‘claims 1 or 2’"] {
+        let draft = us("1. A pin.\n3. A lid as in $phrase.")
+        assert draft.links.len() == 2 && draft.links[1].first.id == 2
+        assert diagnostics(draft).len() == 1
+    }
+    let inches = us(r#"1. A plate.
+2. A plate of claim 1 and 8" strips."#)
+    assert inches.links.len() == 1 && diagnostics(inches).is_empty()
+}
+
+test "changing only a range suffix separates real links from adjacent measurements" (seed: u64, mut t: std.Tape) {
+    let lead = "1. A pin.\n2. The pin of claims 1"
+    let joins = [" and ", " or ", ", ", "; ", ", or "]
+    let operators = ["-", "–", " through ", " to ", "‑"]
+    let units = [" °C", " mm wide", " wt% binder", " in. long", " screws"]
+    let clauses = [" when used outside.", " being fixed.", " additionally comprising a ring."]
+    let first = 3 + t.pick(90)
+    let last = first + 1 + t.pick(500)
+    let start = digits(first, t.pick(2) == 0)
+    let end = digits(last, t.pick(2) == 0)
+    let stem = "$lead${joins[t.pick(joins.len())]}$start${operators[t.pick(operators.len())]}$end"
+    let physical = draft_of("$stem${units[t.pick(units.len())]} // trial $seed", .Utf16)
+    assert physical.links.len() == 1 && physical.links[0].first == physical.links[0].last
+    assert diagnostics(physical).is_empty()
+    let citation = draft_of("$stem${clauses[t.pick(clauses.len())]}", .Utf16)
+    assert citation.links.len() == 2 && citation.links[1].first.id == first && citation.links[1].last.id == last
+    let warnings = diagnostics(citation)
+    assert warnings.len() == 1 && warnings[0].range == citation.links[1].first.range
+}
+
+test "a slash between US plural claim numbers is a list and leaves measurements alone" {
+    for phrase in ["1/9.", "1 / 9, wherein the lamp is blue.", "1/9 or 7."] {
+        let draft = us("1. A lamp.\n2. A lamp of claims $phrase")
+        assert draft.links.len() >= 2 && draft.links[0].last.id == 1 && draft.links[1].first.id == 9
+        assert diagnostics(draft)[0].range == draft.links[1].first.range
+    }
+    for phrase in ["1/9 mm thick.", "1/9-inch strips."] {
+        let draft = us("1. A lamp.\n2. A lamp of claims $phrase")
+        assert draft.links.len() == 1 && diagnostics(draft).is_empty()
+    }
+}
+
+test "or more, or fewer and or less do not turn quantities into claim numbers" {
+    for phrase in ["1 and 3 or more screws.", "1, 3 OR FEWER pins.", "1 or 3 or less.",
+        "1 and 3 or MORE.", "1 and 20-30 or fewer magnets.", "1 and 3 or less light."] {
+        let draft = us("1. A clip.\n2. The clip of claims $phrase")
+        assert draft.links.len() == 1 && draft.links[0].last.id == 1 && diagnostics(draft).is_empty()
+    }
+    let real = us("1. A clip.\n2. The clip of claim 1 and 3 or 9.")
+    assert real.links.len() == 3 && real.links[1].first.id == 3
+}
+
+test "patent identifiers next to a citation keep it out of the local index in either direction" {
+    for phrase in ["U.S. Pat. No. 9,123,456 claim 9, wherein", "U.S. Patent No. 9,123,456, claim 9",
+        "US 9,123,456 B2, claims 9 and 11", "patent no. 123456 claim 9", "claim 9 of U.S. Patent No. 9,123,456",
+        "claim 9 in US 9123456 B2", "U.S. Pat. No. 9,123,456 claim\n  9",
+        "EP 1234567 A1 claim 9", "WO 2019/123456, claim 9", "JP 2024-123456 claim 9",
+        "claim 9 of JP ２０２４－１２３４５６"] {
+        let draft = us("1. A lamp.\n2. A lamp of claim 1, as compared with $phrase.")
+        assert draft.links.len() == 1 && draft.links[0].first.id == 1 && diagnostics(draft).is_empty()
+    }
+    let same = us("1. A lamp.\n2. As compared to U.S. Pat. No. 9,123,456 claim 1, a lamp of claim 9.")
+    assert same.links.len() == 1 && same.links[0].first.id == 9 && diagnostics(same).len() == 1
+}
+
+test "a singular list may wrap before its final conjunction but stops at a quantity" {
+    for line in ["   or 88.", "AND 88.", "   or claim 88.", "   or 88, wherein a lamp has a switch."] {
+        let draft = us("1. A widget.\n2. The widget of claim 1, 99,\n$line")
+        assert draft.links.len() == 3 && draft.links[1].first.id == 99 && draft.links[2].first.id == 88
+        assert draft.links[2].first.range.start.line == 2 && diagnostics(draft).len() == 2
+    }
+    for line in ["   or 88 mm wide.", "   and 88 or fewer screws.", "   and 88-90 mm long.", "A plate."] {
+        let draft = us("1. A widget.\n2. The widget of claim 1, 99,\n$line")
+        assert draft.links.len() == 1 && diagnostics(draft).is_empty()
+    }
+}
+
+test "a completed US alternative stops before following dimensions and quantities" {
+    for tail in ["10 to 20 in length.", "10 to 20 in width.", "10 or more screws.", "10 to 20 of the pins.",
+        "10 to 20 being attached.", "10–20 mm long."] {
+        let draft = us("1. A widget.\n2. A gadget.\n3. The widget of claims 1 or 2, $tail")
+        assert draft.links.len() == 2 && diagnostics(draft).is_empty()
+    }
+    let real = us("1. A widget.\n2. A gadget.\n3. The widget of claims 1 or 2, or 9.")
+    assert real.links.len() == 3 && real.links[2].first.id == 9
+}

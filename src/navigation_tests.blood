@@ -1,0 +1,171 @@
+namespace uspatentls
+
+priv const SYMBOLS: str = r#"{"jsonrpc":"2.0","id":"outline","method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file:///lamp.uspat"}}}"#
+
+test "outline preserves multiline ranges and selects just the heading digits" {
+    let app = server()
+    let init = app.handle(INIT)?
+    let caps = std.json.Cursor.new(init[0]).field("result")?.field("capabilities")?
+    assert caps.field("documentSymbolProvider")?.as_bool()?
+    assert caps.field("completionProvider")?.get_field("triggerCharacters")?.is_none()
+    let _ = app.handle(READY)?
+    let _ = app.handle(OPEN.replace("1. A shade.", r#"Claim 1.\n  A shade.\n# comment"#))?
+    let reply = app.handle(SYMBOLS)?
+    let symbols = std.json.Cursor.new(reply[0]).field("result")?.decode<Vec<heme.DocumentSymbol>>()?
+    assert symbols.len() == 2
+    assert symbols[0].name == "Claim 1" && symbols[0].detail == .Some("A shade.")
+    assert symbols[0].kind == .Module && symbols[0].range.end.line == 1
+    assert symbols[0].selection_range.start.character == 6
+    assert symbols[1].selection_range.start.line == 3
+}
+
+test "US text edits replace the existing number and keep surrounding prose" {
+    let app = server()
+    let _ = app.handle(INIT)?
+    let _ = app.handle(READY)?
+    let _ = app.handle(OPEN)?
+    let reply = app.handle(HOVER.replace("hover", "completion"))?
+    let list = std.json.Cursor.new(reply[0]).field("result")?.decode<heme.CompletionList>()?
+    assert list.items.len() == 1
+    let item = list.items[0]
+    assert item.kind == .Reference && item.label == "Claim 1" && item.detail == .Some("A shade.")
+    assert item.text_edit is .Some(edit) && edit.new_text == "1" && edit.range.start.character == 15 && edit.range.end.character == 16
+}
+
+test "completion preserves digit width after an astral scalar and excludes ambiguous headings" {
+    let src = "1. A lamp.\n1. A pin.\n１２. A base.\n１３. 💡 claim １.\n１４. claim 1."
+    let doc = snapshot(move src, .Utf16, 2)
+    let draft = parse(doc)
+    let first = suggestions(doc, draft, draft.links[0].first.range.end)
+    assert first is .Some(list) && list.items.len() == 1 && list.items[0].label == "Claim 12"
+    assert first is .Some(list) && list.items[0].text_edit is .Some(edit) && edit.new_text == "１２" && edit.range == draft.links[0].first.range
+    let last = suggestions(doc, draft, draft.links[1].first.range.end)
+    assert last is .Some(list) && list.items.len() == 2 && list.items[0].filter_text == .Some("12")
+    assert last is .Some(list) && list.items[1].text_edit is .Some(edit) && edit.new_text == "13" && edit.range == draft.links[1].first.range
+}
+
+test "offer numbers after keywords, range operators and list separators, never in a comment" {
+    assert insertion_slot("claims 1, 2, or ", 0).is_some()
+    assert insertion_slot("claim 1 through ", 0).is_some()
+    assert insertion_slot("Claimant ", 0).is_none()
+    assert insertion_slot("claim 1, 25 mm ", 0).is_none()
+    assert insertion_slot("claim", 0).is_none()
+    assert insertion_slot("claims 1 or", 0).is_none()
+    let doc = heme.Document.new("untitled:doc", US_LANGUAGE.clone(), 2, "1. A case.\n2. FIG. 7 // claim ", .Utf16)
+    let draft = parse(doc)
+    assert suggestions(doc, draft, heme.Position { line: 1, character: 19 }).is_none()
+    assert suggestions(doc, draft, heme.Position { line: 1, character: 9 }).is_none()
+    assert suggestions(doc, draft, heme.Position { line: 1, character: 1 }).is_none()
+}
+
+test "completion after a line break replaces only the number, skipping quantities" {
+    let doc = heme.Document.new("untitled:3", US_LANGUAGE.clone(), 2,
+        "1. A bar.\n2. The bar of claim\n   1.\n3. A kit of claim 1 and 12 screws.", .Utf16)
+    let draft = parse(doc)
+    let wrapped = suggestions(doc, draft, heme.Position { line: 2, character: 4 })
+    assert wrapped is .Some(list) && list.items.len() == 1 && list.items[0].text_edit is .Some(edit) &&
+        edit.new_text == "1" && edit.range.start.character == 3 && edit.range.end.character == 4
+    assert suggestions(doc, draft, heme.Position { line: 3, character: 24 }).is_none()
+    let blank = heme.Document.new("untitled:4", US_LANGUAGE.clone(), 2, "1. A bar.\n2. The bar of claim\n  ", .Utf16)
+    assert suggestions(blank, parse(blank), heme.Position { line: 2, character: 2 }) is .Some(list) &&
+        list.items.len() == 1 && list.items[0].text_edit is .Some(edit) && edit.range.start == edit.range.end
+}
+
+test "mixed-width prefixes match numeric identity and retain typed digits" {
+    let doc = snapshot("１２３. A pin.\n４. A plate of claim 1２.", .Utf16, 1)
+    let draft = parse(doc)
+    let result = suggestions(doc, draft, draft.links[0].first.range.end)
+    assert result is .Some(list) && list.items.len() == 1 && list.items[0].label == "Claim 123"
+    assert result is .Some(list) && list.items[0].text_edit is .Some(edit) && edit.new_text == "1２３"
+}
+
+test "completion keeps every typed digit and replaces its exact encoded span" (seed: u64, mut t: std.Tape) {
+    let encoding: heme.Encoding = match t.pick(3) { 0 => .Utf8, 1 => .Utf16, _ => .Utf32 }
+    let prefix = ""
+    let width = false
+    let count = t.pick(7)
+    for i in 0..count {
+        width = t.pick(2) == 0
+        prefix.push_scalar(1 + i.to_u32() + if width { 0xff10 } else { 48 })
+    }
+    let expected = prefix.clone()
+    for i in count..6 { expected.push_scalar(1 + i.to_u32() + if width { 0xff10 } else { 48 }) }
+    let lead = "２. 測定🌧️ of claim "
+    let content = "１２３４５６. A plate.\r\n$lead${prefix}."
+    let doc = heme.Document.new("untitled:$seed", US_LANGUAGE.clone(), 3, move content, encoding)
+    let pos = heme.Position { line: 1, character: encoding.units(lead) + encoding.units(prefix) }
+    let result = suggestions(doc, parse(doc), pos)
+    assert result is .Some(list) && list.items.len() == 1
+    assert result is .Some(list) && list.items[0].filter_text == .Some(expected.clone())
+    assert result is .Some(list) && list.items[0].text_edit is .Some(edit) && edit.new_text == expected &&
+        edit.range.start.character == encoding.units(lead) && edit.range.end == pos
+}
+
+test "completion, hit testing and references agree on range boundaries before prose" {
+    let first = "1. A lamp.\n2. A pin.\nClaim 3 (withdrawn – currently amended): A lid."
+    let prefix = "4. The lamp of claims 1 to "
+    let endpoint = "3"
+    let suffix = " additionally comprising a lid."
+    for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+        let doc = heme.Document.new("untitled:range", "test", 1, "$first\n$prefix$endpoint$suffix", encoding)
+        let draft = parse(doc)
+        assert draft.claims.len() == 4 && draft.links.len() == 1
+        let hit = draft.links[0].last
+        let start = heme.Position { line: doc.line_count() - 1, character: encoding.units(prefix) }
+        assert hit.range.start == start && hit.id == 3
+        assert target(draft, hit.range.end) == .Some(hit)
+        assert describe(draft, hit.id).contains(draft.claims[2].preview)
+        let choices = suggestions(doc, draft, start)
+        assert choices is .Some(list) && list.items.len() == 3 &&
+            list.items[2].text_edit is .Some(edit) && edit.new_text == endpoint && edit.range == hit.range
+        let typed = suggestions(doc, draft, hit.range.end)
+        assert typed is .Some(list) && list.items.len() == 1 && list.items[0].filter_text == .Some(endpoint.clone())
+        let middle = locations(draft, doc, 2, false, true)
+        let last = locations(draft, doc, 3, false, true)
+        assert middle.len() == 1 && middle[0].range == span(draft.links[0])
+        assert last.len() == 1 && last[0].range == hit.range
+    }
+}
+
+test "completion avoids adjacent quantities while retaining the last real endpoint" {
+    let doc = heme.Document.new("untitled:qty", "test", 1, "1. A cap.\n2. A cap of claim 1 to 10 mm.\n3. A cap of claims 1-2, 99 screws.", .Utf16)
+    let draft = parse(doc)
+    assert suggestions(doc, draft, heme.Position { line: 1, character: heme.utf16_len("2. A cap of claim 1 to ") }).is_none()
+    assert suggestions(doc, draft, heme.Position { line: 2, character: heme.utf16_len("3. A cap of claims 1-2, ") }).is_none()
+}
+
+test "an indexed middle item retains its completion when a later conjunction confirms the list" {
+    let source = "1. A pin.\n2. A box.\n3. A lid.\n4. A case of claim 1, 2, or 3."
+    let doc = heme.Document.new("untitled:middle", US_LANGUAGE.clone(), 1, move source, .Utf16)
+    let draft = parse(doc)
+    assert draft.links.len() == 3
+    let middle = draft.links[1].first.range
+    let before = suggestions(doc, draft, middle.start)
+    let after = suggestions(doc, draft, middle.end)
+    assert before is .Some(list) && list.items.len() == 3 && list.items[1].text_edit is .Some(edit) &&
+        edit.range == middle && edit.new_text == "2"
+    assert after is .Some(list) && list.items.len() == 1 && list.items[0].label == "Claim 2"
+}
+
+test "external identifiers never offer local completions, including while erasing the number" {
+    let text = "1. A lamp.\n2. A lamp according to U.S. Pat. No. 9,123,456 claim "
+    for suffix in ["", "1", "９"] {
+        let doc = snapshot("$text$suffix", .Utf16, 1)
+        let draft = parse(doc)
+        let point = draft.claims[1].block.end
+        assert draft.links.is_empty() && target(draft, point).is_none() && suggestions(doc, draft, point).is_none()
+    }
+}
+
+test "a wrapped singular list supports completion both before its final digits and at the interior item" {
+    let doc = snapshot("1. A lamp.\n2. A lamp of claim 1, 99,\n  or ", .Utf16, 1)
+    let draft = parse(doc)
+    let point = draft.claims[1].block.end
+    let pending = suggestions(doc, draft, point)
+    assert pending is .Some(list) && list.items.len() == 1 && list.items[0].label == "Claim 1"
+    let entered = snapshot("${doc.text()}88.", .Utf16, 2)
+    assert reuse(mut draft, doc, entered)
+    let interior = draft.links[1].first.range
+    let options = suggestions(entered, draft, interior.start)
+    assert options is .Some(list) && list.items[0].text_edit is .Some(edit) && edit.range == interior
+}

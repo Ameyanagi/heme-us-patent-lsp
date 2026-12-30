@@ -1,0 +1,153 @@
+namespace uspatentls
+
+// Each choice replaces one complete token. The caller must supply the
+// current document and its matching, already diagnosed index.
+priv struct Repair { title: str, edit: heme.TextEdit, warning: heme.Diagnostic }
+priv const MAX_REPAIRS: u64 = 4
+
+priv fn selected_missing(draft: Draft, selection: heme.Range) -> Option<Mark> {
+    for notice in draft.reported_missing {
+        if notice.range == selection || (selection.start == selection.end &&
+            (notice.range.contains(selection.start) || selection.start == notice.range.end)) {
+            return .Some(notice)
+        }
+    }
+    .None
+}
+
+// With unique headings all references by the same owner are adjacent.
+// Reject a group even if its other entries happen to resolve correctly.
+priv fn single_owner(draft: Draft, mark: Mark) -> Option<u64> {
+    let after = std.slice.partition_point(draft.links, |link| { link.first.range.start.at_or_before(mark.range.start) })
+    if after == 0 { return .None }
+    let link = draft.links[after - 1]
+    if link.first != mark || link.last != mark { return .None }
+    if after > 1 && draft.links[after - 2].owner == link.owner { return .None }
+    if after < draft.links.len() && draft.links[after].owner == link.owner { return .None }
+    draft.first_claim.lookup(link.owner)
+}
+
+// Accept a narrower grammar than navigation. In particular an unfinished
+// list, a wrapped introducer or a following measurement can be ambiguous.
+priv fn explicit_reference(s: str, n: Number, final_line: bool) -> bool {
+    let tail = spaces(s, n.end)
+    let suffix: view str = s[tail..]
+    let .Some(at) = word_before(s, n.start, "claim") else { return false }
+    let .Some(intro) = intro_at(s, at) else { return false }
+    if intro.plural || word_before(s, at, "or").is_some() || word_before(s, at, "and").is_some() ||
+        word_before(s, at, "through").is_some() { return false }
+    if final_line && (suffix == "." || suffix.is_empty()) { return true }
+    suffix.starts_with(",") && after_word(s, spaces(s, tail + 1), "wherein").is_some()
+}
+
+priv fn repair_width(doc: heme.Document, mark: Mark, owner: Claim) -> Option<bool> {
+    let line = mark.range.start.line
+    let raw = doc.line(line)?
+    let base = doc.line_start(line)?
+    let last = owner.block.end
+    let stop = if line == last.line { doc.offset_at(last)? - base } else { comment_start(raw) }
+    let s: view str = raw[..trimmed_end(raw[..stop])]
+    let start = doc.offset_at(mark.range.start)? - base
+    if start >= s.len() { return .None }
+    let n = number(s, start)?
+    if n.id != mark.id || doc.line_range(line, start, n.end)? != mark.range { return .None }
+    let wide = s.byte(start) >= 128
+    if s[start..n.end] != digits(n.id, wide) || !explicit_reference(s, n, line == last.line) {
+        return .None
+    }
+    .Some(wide)
+}
+
+// A canceled row may be deliberately absent from the heading index. Check
+// the recorded markers and also a label beginning on the next body line.
+priv fn has_status(draft: Draft) -> bool {
+    if draft.listing_marker { return true }
+    for claim in draft.claims {
+        let s = claim.preview
+        if claim.has_status || status(s, 0).is_some() || bare_status(s, 0) { return true }
+    }
+    false
+}
+
+// Keep the identifying excerpt on one line. Skip previews with direction
+// controls or editor icon syntax that could misrepresent a menu entry.
+priv fn safe_excerpt(s: str) -> bool {
+    if s.is_empty() || s.contains("$(") { return false }
+    for c in s.chars() {
+        if c < 32 || (c >= 127 && c <= 159) || c == 0x061c || (c >= 0x200b && c <= 0x200f) ||
+            (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) || c == 0xfeff { return false }
+    }
+    true
+}
+
+// Long claims can start with identical wording. If the ordinary excerpt
+// collides, move the window to the first differing word or character.
+priv fn repair_excerpt(draft: Draft, shown: Vec<u64>, index: u64) -> str {
+    let s = draft.claims[index].preview
+    let limit: u64 = 46
+    let prefix = bounded_excerpt(s, limit)
+    let shared: u64 = 0
+    for other in shown {
+        if other == index { continue }
+        let next = draft.claims[other].preview
+        if s == next || bounded_excerpt(next, limit) != prefix { continue }
+        let n: u64 = 0
+        while n < s.len() && n < next.len() && s.byte(n) == next.byte(n) { n += 1 }
+        shared = std.num.max(shared, s.floor_char_boundary(n))
+    }
+    if shared == 0 { return prefix }
+    for _ in 0..8 {
+        if shared == 0 { break }
+        shared = s.floor_char_boundary(shared - 1)
+    }
+    "…${bounded_excerpt(s[shared..], limit - 1)}"
+}
+
+priv fn repair_candidates(doc: heme.Document, draft: Draft, selection: heme.Range) -> Vec<Repair> from {} {
+    if draft.limited || !draft.ambiguous.is_empty() || doc.language_id() != US_LANGUAGE {
+        return []
+    }
+    let .Some(mark) = selected_missing(draft, selection) else { return [] }
+    if draft.first_claim.contains(mark.id) || doc.offset_at(selection.start).is_none() { return [] }
+    let .Some(owner) = single_owner(draft, mark) else { return [] }
+    let source = draft.claims[owner]
+    if source.reference_words != 1 { return [] }
+    let .Some(wide) = repair_width(doc, mark, source) else { return [] }
+    if owner == 0 || has_status(draft) { return [] }
+
+    // Offer earlier numbers in document order without ranking. A dependent
+    // choice must itself lead through single, resolved, earlier references.
+    let accepted = Set.new<u64>()
+    let shown: Vec<u64> = []
+    let next: u64 = 0
+    for i in 0..owner {
+        let claim = draft.claims[i]
+        let id = claim.heading.id
+        let start = next
+        while next < draft.links.len() && draft.links[next].owner == id { next += 1 }
+        if id >= source.heading.id || claim.reference_words != next - start || !safe_excerpt(claim.preview) { continue }
+        if next > start {
+            let link = draft.links[start]
+            if next != start + 1 || link.first != link.last || link.first.id >= id || !accepted.contains(link.first.id) {
+                continue
+            }
+        }
+        let _ = accepted.insert(id)
+        if shown.len() < MAX_REPAIRS { shown.push(i) }
+    }
+    let result: Vec<Repair> = []
+    let omitted = accepted.len() - shown.len()
+    for i in shown {
+        let id = draft.claims[i].heading.id
+        let name = label(id)
+        let snippet = repair_excerpt(draft, shown, i)
+        let title = "Change reference to $name — $snippet"
+        if omitted > 0 && result.len() + 1 == shown.len() {
+            title.push(" ($omitted omitted)")
+        }
+        let edit = heme.TextEdit { range: mark.range, new_text: digits(id, wide) }
+        let warning = missing_warning(mark, .Some(source.heading.id))
+        result.push(Repair { title, edit, warning })
+    }
+    result
+}

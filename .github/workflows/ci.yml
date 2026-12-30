@@ -1,0 +1,44 @@
+name: US patent claim drafts
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: us-patent-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: anomalyco/blood/.github/actions/setup-blood@5e39bf1df33b6f948a10ad29dc8060682bf0233d # v0.0.26
+        with:
+          cache: 'false'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.13.1'
+          package-manager-cache: false
+      - run: shellcheck scripts/*.sh
+      - run: scripts/fetch.sh
+      - run: blood check --frozen
+      - run: blood lint --frozen
+      - run: blood test --frozen --engine native
+      - run: blood test --frozen --engine native --seeds 4096
+      - run: blood test --frozen --release
+      - run: blood test --frozen --asan
+      - run: scripts/package.sh
+      - run: scripts/ci-vscode.sh
+      - name: Test US drafts in an isolated VS Code profile
+        run: scripts/test-vscode.sh
+      - name: Exercise only the extension contents shipped in the VSIX
+        run: scripts/test-vscode.sh --packaged

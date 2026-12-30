@@ -1,0 +1,262 @@
+namespace uspatentls
+
+priv fn draft_of(text: str, encoding: heme.Encoding) -> Draft {
+    let id = US_LANGUAGE
+    let doc = heme.Document.new("file:///draft", move id, 1, text.clone(), encoding)
+    parse(doc)
+}
+
+priv fn us(text: str) -> Draft { draft_of(text, .Utf16) }
+
+test "numbered US preamble, figure callouts, measurements, comments and remarks are quiet" {
+    let draft = us("1. Agenda for claim 99\nClaims:\n1. A lamp (15), as in FIG. 6,\r\n   spaced 1.5 mm from port 7. // claim 55\r\n# 2. of claim 44\r2. A shade of CLAIM 1, 25 mm wide.\nRemarks\n1. Compare claim 4")
+    assert draft.claims.len() == 2
+    assert draft.links.len() == 1
+    assert draft.claims[0].block.start.line == 2
+    assert draft.claims[0].block.end.line == 3
+    assert draft.claims[0].preview == "A lamp (15), as in FIG. 6,"
+    assert draft.links[0].first.id == 1
+    assert draft.links[0].first.range.start.line == 5
+    assert draft.links[0].first.range.start.character == 20
+    assert draft.links[0].owner == 2
+}
+
+test "US lists with repeated keywords and ranges retain every printed endpoint" {
+    let draft = us("Claim 8. A bracket as in any of claims 1, 2, or 4-6 inclusive,\n  with the lens of claim 2 or claim 3 and a ring of claims 1 through 4.")
+    assert draft.claims.len() == 1
+    assert draft.links.len() == 6
+    assert draft.links[0].first.id == 1
+    assert draft.links[1].first.id == 2
+    assert draft.links[2].first.id == 4 && draft.links[2].last.id == 6
+    assert draft.links[3].first.id == 2 && draft.links[4].first.id == 3
+    assert draft.links[5].first.id == 1 && draft.links[5].last.id == 4
+    assert draft.links[3].repeated.is_none()
+}
+
+test "a half typed heading or number is not a link to a truncated ID" {
+    let draft = us("2. A shade.\nClaim 11\nclaim 2")
+    assert draft.claims.len() == 1 && draft.links.is_empty()
+    let other = us("1. A rack of claim 23B, claim 1.2, or claim 99999999.")
+    assert other.links.is_empty()
+}
+
+test "astral characters before a reference use the negotiated coordinate units" {
+    let prefix = "２. 💡 café 測定 of claim "
+    for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+        let draft = draft_of("$prefix１２.", encoding)
+        let range = draft.links[0].first.range
+        assert range.start.character == encoding.units(prefix)
+        assert range.end.character == range.start.character + encoding.units("１２")
+    }
+}
+
+test "short previews preserve complete scalars" {
+    let preview = excerpt("　${"🧵".repeat(141)}")
+    assert preview.char_count() == 141 && preview.ends_with("🧵…")
+}
+
+test "each reference to a valid numeric token has exactly its original width" (seed: u64, mut t: std.Tape) {
+    let noise = ["🪟", "é", "お", "🌧️", "窗", " "]
+    let prefix = "2. "
+    for _ in 0..t.pick(20) { prefix.push(noise[t.pick(noise.len())]) }
+    prefix.push(" of claim ")
+    let first = if t.pick(2) == 0 { "２" } else { "2" }
+    let second = if t.pick(2) == 0 { "０" } else { "0" }
+    let encoded = "$first$second"
+    let draft = us("$prefix$encoded. // trial $seed")
+    assert draft.links.len() == 1
+    let hit = draft.links[0].first
+    assert hit.id == 20
+    assert hit.range.start.character == heme.utf16_len(prefix)
+    assert hit.range.end.character == hit.range.start.character + 2
+}
+
+test "pasted spacing and full-width serial numbers" {
+    let space = std.text.from_scalar(0xa0)
+    let english = us("1. First.\n2. Second of claim${space}1.\n3. Example of claim ４Ａ.")
+    assert english.claims.len() == 3
+    assert english.links.len() == 1 && english.links[0].first.id == 1
+}
+
+priv fn printed_number(doc: heme.Document, mark: Mark) -> bool {
+    let .Some(start) = doc.offset_at(mark.range.start) else { return false }
+    let .Some(end) = doc.offset_at(mark.range.end) else { return false }
+    if start >= end { return false }
+    let .Some(token) = number(doc.text()[start..end], 0) else { return false }
+    token.id == mark.id && token.end == end - start
+}
+
+test "arbitrary partial tokens keep all indexed marks on their source digits" (seed: u64, mut t: std.Tape) {
+    let parts = ["claim ", "claims ", "X", "##", "//", "  ", "💡", "claim", "through ", "-", " through ",
+        "1", "42", "0", "999999999", "４", "２", "【", "】", "Claim ２", "℅",
+        "A μm", "１～３", "投稿", "Lámpara", "、", "　", "〜", "β", "🚲", "４Ａ",
+        "・", "and/or", "either", "Claims 4, 5 and 7-9", "℃", "「", "」", "“", "”",
+        " (withdrawn – currently amended):", " (canceled):", " 20-30 mm", " steps of", " to ", "'",
+        "\n", "\r", "\r\n", "1. ", " 7. ", " and ", " or ", " , ", "K", "🖇️", "Ａ", "ā", "🚲"]
+    let encoding: heme.Encoding = match t.pick(3) { 0 => .Utf8, 1 => .Utf16, _ => .Utf32 }
+    let text = "1. A.\n2. The case of claim 1 "
+    for _ in 0..t.pick(60) { text.push(parts[t.pick(parts.len())]) }
+    let doc = heme.Document.new("untitled:$seed", "test", 3, move text, encoding)
+    let draft = parse(doc)
+    for claim in draft.claims {
+        assert claim.block.contains_range(claim.heading.range)
+        assert printed_number(doc, claim.heading)
+    }
+    for link in draft.links {
+        assert printed_number(doc, link.first)
+        assert printed_number(doc, link.last)
+        assert span(link).valid()
+    }
+    for warning in diagnostics(draft) {
+        assert warning.range.valid() && doc.offset_at(warning.range.start).is_some() && doc.offset_at(warning.range.end).is_some()
+    }
+}
+
+test "claim introducers and connectors may wrap before an indented number" {
+    let draft = us("1. A lamp.\r\n2. A lamp according to claim\r\n   1.\r\n3. A lamp of claims 1 or\r\n   2.\r\n4. A lamp of claims 1–\r\n   3, wherein the lamp has a dial.")
+    assert draft.claims.len() == 4
+    assert draft.links.len() == 4
+    assert draft.claims[1].block.end.line == 2
+    assert draft.links[0].first.range.start == heme.Position { line: 2, character: 3 }
+    assert draft.links[2].owner == 3 && draft.links[2].first.id == 2
+    assert draft.links[3].owner == 4 && draft.links[3].last.id == 3
+    assert draft.links[3].last.range.start == heme.Position { line: 6, character: 3 }
+    assert diagnostics(draft).is_empty()
+}
+
+test "wrapped references stop at paragraph boundaries and new headings with bodies" {
+    let draft = us("1. A lamp according to claim\n2. A base.\n3. A lamp of claim\n\n    4.\n    A fourth claim.")
+    assert draft.claims.len() == 4
+    assert draft.links.is_empty()
+    assert diagnostics(draft).is_empty()
+    let missing = us("1. A lamp.\n2. The lamp of claim\n  ９.")
+    let warnings = diagnostics(missing)
+    assert warnings.len() == 1 && warnings[0].code == .Some("missing-claim")
+    assert warnings[0].range.start == heme.Position { line: 2, character: 2 }
+    assert warnings[0].range.end.character == 3
+}
+
+test "known US opening and closing labels isolate claims from numbered sections" {
+    for title in ["The invention claimed is:", "What I claim is:", "What we claim is:",
+        "I/We claim:", "LISTING OF CLAIMS:", "Amendments to the Claims"] {
+        let draft = us("1. A listed example of claim 8.\n$title\n1. A pivot.\n2. A pin of claim 1.\nABSTRACT OF THE DISCLOSURE\n1. Compare claim 9.")
+        assert draft.claims.len() == 2
+        assert draft.links.len() == 1
+        assert diagnostics(draft).is_empty()
+    }
+    for title in ["BACKGROUND OF THE INVENTION", "FIELD OF THE INVENTION", "SUMMARY OF THE INVENTION",
+        "DETAILED DESCRIPTION OF THE INVENTION", "BRIEF SUMMARY OF THE INVENTION"] {
+        let draft = us("1. A plate.\n$title\n1. Compare claim 9.")
+        assert draft.claims.len() == 1 && draft.links.is_empty()
+    }
+}
+
+test "size labels are prose and whole line notes stay quiet" {
+    let draft = us("1. A #8 screw according to claim 9.\n  #8 screw of claim 7.\n  # claim 8\n  #review claim 5\n  // claim 4")
+    assert draft.links.len() == 2
+    assert draft.links[0].first.id == 9 && draft.links[1].first.id == 7
+}
+
+test "status listings are distinct from body references" {
+    let draft = us("Listing of Claims:\nClaim 1 (original): A reflector.\nClaim 2 (currently amended): A lamp of claim 1.\nClaims 4-6 (canceled)\nClaims 7 – 8 (Not Entered).\nClaim 9 (withdrawn): A receiver of claim 2.\nClaim 10 (canceled)\n11. (New) An assembly of claim 9.")
+    assert draft.claims.len() == 4
+    assert draft.claims[0].preview == "A reflector."
+    assert draft.claims[1].block.end.line == 2
+    assert draft.claims[2].heading.id == 9
+    assert draft.links.len() == 3
+    assert draft.links[0].owner == 2 && draft.links[1].owner == 9 && draft.links[2].owner == 11
+    assert diagnostics(draft).is_empty()
+}
+
+test "a leading byte order mark preserves original heading coordinates" {
+    let bom = std.text.from_scalar(0xfeff)
+    let english = us("${bom}1. A case.\n2. The case of claim 1.")
+    assert english.claims.len() == 2 && english.claims[0].heading.range.start.character == 1
+    assert diagnostics(english).is_empty()
+}
+
+test "indented method steps after a colon stay inside their enclosing claim" {
+    let draft = us("1. A method comprising:\n   1. receiving a signal;\n   2. filtering the signal.\n2. The method of claim 1.")
+    assert draft.claims.len() == 2
+    assert draft.links.len() == 1 && draft.links[0].owner == 2
+    assert draft.claims[0].block.end.line == 2
+    assert diagnostics(draft).is_empty()
+    let aligned = us("  1. A base.\n  2. The base of claim 1.\n    Claim 3. A cap of claim 2.")
+    assert aligned.claims.len() == 3 && diagnostics(aligned).is_empty()
+}
+
+test "an unfinished named heading does not accuse the preceding claim" {
+    let draft = us("1. A device.\nClaim 2")
+    assert draft.claims.len() == 1 && draft.links.is_empty()
+    assert draft.claims[0].block.end.line == 0 && diagnostics(draft).is_empty()
+}
+
+test "oversized heading and citation counts leave no partial target index" {
+    let headings = us("1. A sample.\n".repeat(4097))
+    assert headings.limited && headings.claims.is_empty() && headings.links.is_empty()
+    let links = us("1. A case of claims ${"2, ".repeat(16384)}3.")
+    assert links.limited && links.claims.is_empty() && links.links.is_empty()
+    let warning = diagnostics(links)
+    assert warning.len() == 1 && warning[0].severity == .Information
+}
+
+test "US listing lead-ins reopen claims after background text" {
+    for marker in ["What is claimed:", "IN THE CLAIMS:", "It is claimed:", "Claim Listing",
+        "What is claimed as new is:", "Having described the invention, what is claimed is:"] {
+        let draft = us("1. Introductory material of claim 8.\nBackground\nText.\n$marker\n1. A lamp.\n2. A lamp of claim 9.")
+        assert draft.claims.len() == 2
+        assert draft.claims[0].heading.range.start.line == 4
+        assert draft.links.len() == 1 && draft.links[0].first.id == 9
+        let warnings = diagnostics(draft)
+        assert warnings.len() == 1 && warnings[0].range == draft.links[0].first.range
+    }
+    let prose = us("Background\nText.\nWhat is claimed as new is: an example.\n1. Compare claim 9.")
+    assert prose.claims.is_empty() && prose.links.is_empty()
+}
+
+test "indented method steps after steps of remain part of the current claim" {
+    for lead in ["A method comprising the steps of", "A method including these STEPS  OF", "A method\n  with the steps of"] {
+        let draft = us("1. $lead\n   1. heating;\n   2. cooling.\n2. The method of claim 1.")
+        assert draft.claims.len() == 2 && draft.claims[1].heading.id == 2
+        assert draft.claims[0].block.end.line + 1 == draft.claims[1].block.start.line
+        assert draft.links.len() == 1 && draft.links[0].owner == 2
+        assert diagnostics(draft).is_empty()
+    }
+    let aligned = us("1. A method comprising the steps of\n2. A controller of claim 1.")
+    let named = us("1. A method comprising the steps of\n   Claim 2. A controller of claim 1.")
+    let other = us("1. A lamp.\n   2. A controller of claim 1.")
+    assert aligned.claims.len() == 2 && named.claims.len() == 2 && other.claims.len() == 2
+}
+
+test "a named heading with an empty first line ends an unfinished citation" {
+    let draft = us("1. A lamp.\n2. The lamp of claim\nClaim 3.\n   A base.")
+    assert draft.claims.len() == 3 && draft.links.is_empty()
+    assert draft.claims[1].block.end.line == 1
+    assert draft.claims[2].preview == "A base."
+    let numeric = us("1. A lamp.\n2. The lamp of claim\n   1.")
+    assert numeric.claims.len() == 2 && numeric.links.len() == 1
+}
+
+test "continuation prose at the left margin does not terminate numbered steps" {
+    let draft = us("1. A method comprising:\n    1. receiving a signal\nfrom an antenna;\n    2. filtering the signal.\n2. The method of claim 1.")
+    assert draft.claims.len() == 2 && draft.links.len() == 1
+    assert draft.claims[0].block.end.line == 3 && draft.claims[1].heading.range.start.line == 4
+    assert diagnostics(draft).is_empty()
+}
+
+test "an explicit connector lets a wrapped bare Claim line stay inside its owner" {
+    for lead in ["The lamp according to", "The lamp of", "A lamp as in", "A part defined by"] {
+        for heading in ["  Claim 1", "CLAIM 1", "Claim １"] {
+            let draft = us("1. A lamp.\n2. $lead\n$heading\n    with a shade of claim 9.\n3. A switch.")
+            assert draft.claims.len() == 3 && draft.claims[1].block.end.line == 3
+            assert draft.links.len() == 2 && draft.links[0].owner == 2 && draft.links[0].first.id == 1
+            assert draft.links[1].owner == 2 && draft.links[1].first.id == 9
+            let warnings = diagnostics(draft)
+            assert warnings.len() == 1 && warnings[0].message.starts_with("Claim 2 refers to Claim 9,")
+        }
+    }
+    for text in ["1. A lamp.\nClaim 2", "1. A lamp of\n\nClaim 2", "1. A lamp of // a note\nClaim 2"] {
+        let draft = us("$text\n   A frame of claim 9.")
+        assert draft.claims.len() == 1 && draft.links.is_empty()
+    }
+}

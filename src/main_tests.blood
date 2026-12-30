@@ -1,0 +1,218 @@
+namespace uspatentls
+
+priv const INIT: str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}}}}}"#
+priv const READY: str = r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#
+priv const OPEN: str = r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///lamp.uspat","languageId":"heme-patent-us","version":1,"text":"1. A shade.\r\n2. 💡 of claim 9."}}}"#
+priv const FIX: str = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///lamp.uspat","version":3},"contentChanges":[{"range":{"start":{"line":1,"character":15},"end":{"line":1,"character":16}},"text":"1"}]}}"#
+priv const CLOSE: str = r#"{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"file:///lamp.uspat"}}}"#
+priv const HOVER: str = r#"{"jsonrpc":"2.0","id":"h","method":"textDocument/hover","params":{"textDocument":{"uri":"file:///lamp.uspat"},"position":{"line":1,"character":15}}}"#
+priv const REFS: str = r#"{"jsonrpc":"2.0","id":4,"method":"textDocument/references","params":{"textDocument":{"uri":"file:///lamp.uspat"},"position":{"line":0,"character":0},"context":{"includeDeclaration":false}}}"#
+
+priv fn published(messages: Vec<std.bytes.Bytes>) -> Vec<heme.Diagnostic> fails { std.json.Bad } {
+    std.json.Cursor.new(messages[0]).field("params")?.field("diagnostics")?.decode<Vec<heme.Diagnostic>>()?
+}
+
+test "incremental repair updates diagnostics and every query, stale edits do nothing" {
+    let app = server()
+    let init = app.handle(INIT)?
+    let caps = std.json.Cursor.new(init[0]).field("result")?.field("capabilities")?
+    assert caps.field("textDocumentSync")?.field("change")?.as_i64()? == 2
+    assert caps.field("hoverProvider")?.as_bool()? && caps.field("definitionProvider")?.as_bool()?
+    assert caps.field("referencesProvider")?.as_bool()?
+    assert app.handle(READY)?.is_empty()
+    let initial = app.handle(OPEN)?
+    assert initial.len() == 1
+    let warnings = published(initial)?
+    assert warnings.len() == 1
+    assert warnings[0].code == .Some("missing-claim")
+    assert warnings[0].range.start == heme.Position { line: 1, character: 15 }
+    let fix = app.handle(FIX)?
+    assert fix.len() == 1 && published(fix)?.is_empty()
+    assert std.json.Cursor.new(fix[0]).field("params")?.field("version")?.as_i64()? == 3
+    assert app.handle(FIX.replace(r#""1""#, r#""7""#))?.is_empty()
+    let hover = app.handle(HOVER)?
+    let body = std.json.Cursor.new(hover[0])
+    assert body.field("id")?.as_str()? == "h"
+    let result = body.field("result")?
+    assert result.field("contents")?.field("kind")?.as_str()? == "plaintext"
+    assert result.field("contents")?.field("value")?.as_str()? == "Claim 1 · line 1 · 1 reference\nA shade."
+    assert result.field("range")?.decode<heme.Range>()? == warnings[0].range
+    let def = app.handle(HOVER.replace("hover", "definition"))?
+    let targets = std.json.Cursor.new(def[0]).field("result")?.decode<Vec<heme.Location>>()?
+    assert targets.len() == 1 && targets[0].uri == "file:///lamp.uspat"
+    assert targets[0].range.start == heme.Position { line: 0, character: 0 }
+    let refs = app.handle(REFS)?
+    let uses = std.json.Cursor.new(refs[0]).field("result")?.decode<Vec<heme.Location>>()?
+    assert uses.len() == 1 && uses[0].range == warnings[0].range
+    let all = app.handle(REFS.replace("false", "true"))?
+    assert std.json.Cursor.new(all[0]).field("result")?.decode<Vec<heme.Location>>()?.len() == 2
+    let tail = app.handle(HOVER.replace("15", "16"))?
+    assert std.json.Cursor.new(tail[0]).field("result")?.field("range")?.decode<heme.Range>()? == warnings[0].range
+    let blank = app.handle(HOVER.replace("15", "17"))?
+    std.json.Cursor.new(blank[0]).field("result")?.as_null()?
+}
+
+test "discard invalidated indices, clear warnings on close and start over on reopen" {
+    let app = server()
+    let _ = app.handle(INIT)?
+    let _ = app.handle(READY)?
+    let _ = app.handle(OPEN)?
+    let lost = app.handle(FIX.replace("15", "4"))?
+    assert published(lost)?.is_empty()
+    let stale = app.handle(HOVER)?
+    assert std.json.Cursor.new(stale[0]).field("error")?.field("code")?.as_i64()? == -32801
+    let replace = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///lamp.uspat","version":4},"contentChanges":[{"text":"2. A lens of claim 4."}]}}"#
+    assert published(app.handle(replace)?)?.len() == 1
+    let closed = app.handle(CLOSE)?
+    assert closed.len() == 1 && published(closed)?.is_empty()
+    let unopened = app.handle(HOVER)?
+    std.json.Cursor.new(unopened[0]).field("result")?.as_null()?
+    assert published(app.handle(OPEN.replace("claim 9", "claim 1"))?)?.is_empty()
+    let fresh = app.handle(HOVER)?
+    assert std.json.Cursor.new(fresh[0]).field("result")?.field("contents")?.field("value")?.as_str()?.contains("A shade.")
+}
+
+test "other drafts and unrelated language IDs cannot satisfy a missing link" {
+    let app = server()
+    let _ = app.handle(INIT)?
+    let _ = app.handle(READY)?
+    let other = OPEN.replace("lamp.uspat", "other.uspat").replace(r#"1. A shade.\r\n2. 💡 of claim 9."#, "9. Another draft.")
+    assert published(app.handle(other)?)?.is_empty()
+    assert published(app.handle(OPEN)?)?.len() == 1
+    let found = app.handle(HOVER.replace("hover", "definition"))?
+    assert std.json.Cursor.new(found[0]).field("result")?.decode<Vec<heme.Location>>()?.is_empty()
+    let ignored = OPEN.replace("lamp.uspat", "note.txt").replace(US_LANGUAGE, "plaintext")
+    assert app.handle(ignored)?.is_empty()
+    let result = app.handle(HOVER.replace("lamp.uspat", "note.txt"))?
+    std.json.Cursor.new(result[0]).field("result")?.as_null()?
+}
+
+test "ambiguous targets expose both definitions and avoid a misleading excerpt" {
+    let doc = heme.Document.new("untitled:1", US_LANGUAGE.clone(), 1, "1. Alpha.\n1. Beta.\n2. Frame of claim 1.", .Utf16)
+    let draft = parse(doc)
+    assert describe(draft, 1).contains("multiple headings")
+    let found = locations(draft, doc, 1, true, false)
+    assert found.len() == 2
+    assert found[0].range.start.line == 0 && found[1].range.start.line == 1
+}
+
+test "find references includes intermediate numbers in full-width ranges" {
+    let doc = heme.Document.new("untitled:2", US_LANGUAGE.clone(), 1,
+        "1. A shade.\n2. A lens.\n3. A base.\n4. A lamp of claims １〜３.", .Utf16)
+    let draft = parse(doc)
+    let refs = locations(draft, doc, 2, false, true)
+    assert refs.len() == 1
+    assert refs[0].range == span(draft.links[0])
+    assert describe(draft, 2).contains("1 reference")
+    assert describe(draft, 2).contains("A lens.")
+}
+
+test "a containing token takes priority over the preceding end boundary" {
+    let draft = us("1. A bracket.\n2. A frame of claim 1.")
+    let edge = draft.claims[1].heading.range.end
+    assert target(draft, edge) == .Some(draft.claims[1].heading)
+    // Place the next printed token immediately at the same position.
+    draft.links[0].first.range.start = edge
+    assert target(draft, edge) == .Some(draft.links[0].first)
+}
+
+test "an incremental line break moves the diagnostic without creating another claim" {
+    let app = server()
+    let _ = app.handle(INIT)?
+    let _ = app.handle(READY)?
+    let _ = app.handle(OPEN)?
+    let wrap = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///lamp.uspat","version":2},"contentChanges":[{"range":{"start":{"line":1,"character":15},"end":{"line":1,"character":15}},"text":"\r\n   "}]}}"#
+    let moved = published(app.handle(wrap)?)?
+    assert moved.len() == 1 && moved[0].code == .Some("missing-claim")
+    assert moved[0].range.start == heme.Position { line: 2, character: 3 }
+    let outline = app.handle(SYMBOLS)?
+    let symbols = std.json.Cursor.new(outline[0]).field("result")?.decode<Vec<heme.DocumentSymbol>>()?
+    assert symbols.len() == 2 && symbols[1].range.end.line == 2
+    let fix = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///lamp.uspat","version":3},"contentChanges":[{"range":{"start":{"line":2,"character":3},"end":{"line":2,"character":4}},"text":"１"}]}}"#
+    assert published(app.handle(fix)?)?.is_empty()
+    let result = app.handle(REFS)?
+    let uses = std.json.Cursor.new(result[0]).field("result")?.decode<Vec<heme.Location>>()?
+    assert uses.len() == 1 && uses[0].range == moved[0].range
+}
+
+test "duplicate claim warnings point to the earlier heading when supported" {
+    let s = server()
+    let init = INIT.replace(r#""documentSymbol":"#, r#""publishDiagnostics":{"relatedInformation":true},"documentSymbol":"#)
+    let _ = s.handle(init)?
+    let _ = s.handle(READY)?
+    let request = OPEN.replace("2. 💡 of claim 9.", "1. A duplicate.")
+    let findings = published(s.handle(request)?)?
+    assert findings.len() == 1 && findings[0].code == .Some("duplicate-claim")
+    assert findings[0].related_information.len() == 1
+    let first = findings[0].related_information[0].location
+    assert first.uri == "file:///lamp.uspat" && first.range.start.line == 0 && first.range.end.character == 1
+    assert findings[0].range.start.line == 1
+}
+
+test "editing only the words after a number updates endpoint navigation and clears a missing interior claim" {
+    let app = server()
+    let _ = app.handle(INIT)?
+    let _ = app.handle(READY)?
+    let request = OPEN.replace("2. 💡 of claim 9.", r#"3. A lens.\n4. A lamp of claims 1 to 3 mm."#)
+    let at_digit = HOVER.replace(r#""line":1,"character":15"#, r#""line":2,"character":25"#)
+    let from_heading = REFS.replace(r#""line":0"#, r#""line":1"#)
+    assert published(app.handle(request)?)?.is_empty()
+    let quantity = app.handle(at_digit)?
+    std.json.Cursor.new(quantity[0]).field("result")?.as_null()?
+    let prior = app.handle(from_heading)?
+    assert std.json.Cursor.new(prior[0]).field("result")?.decode<Vec<heme.Location>>()?.is_empty()
+    let clause = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///lamp.uspat","version":2},"contentChanges":[{"range":{"start":{"line":2,"character":27},"end":{"line":2,"character":29}},"text":"whereby it opens"}]}}"#
+    let warnings = published(app.handle(clause)?)?
+    assert warnings.len() == 1 && warnings[0].message.contains("Claim 4 refers to Claim 2,")
+    assert warnings[0].range.start.character == 20 && warnings[0].range.end.character == 26
+    let hovering = app.handle(at_digit)?
+    let info = std.json.Cursor.new(hovering[0]).field("result")?
+    assert info.field("contents")?.field("value")?.as_str()?.contains("A lens.")
+    let positions = app.handle(from_heading)?
+    let refs = std.json.Cursor.new(positions[0]).field("result")?.decode<Vec<heme.Location>>()?
+    assert refs.len() == 1 && refs[0].range == info.field("range")?.decode<heme.Range>()?
+    assert refs[0].range.start == heme.Position { line: 2, character: 25 }
+    let revert = clause.replace(r#""version":2"#, r#""version":3"#).replace("29", "43").replace("whereby it opens", "mm")
+    assert published(app.handle(revert)?)?.is_empty()
+    let reverted = app.handle(at_digit)?
+    std.json.Cursor.new(reverted[0]).field("result")?.as_null()?
+}
+
+test "a hover omits only the missing message that is already published at the caret" {
+    let app = server()
+    let _ = app.handle(INIT)?
+    let _ = app.handle(READY)?
+    let warnings = published(app.handle(OPEN)?)?
+    assert warnings.len() == 1 && warnings[0].code == .Some("missing-claim")
+    for caret in ["15", "16"] {
+        let reply = app.handle(HOVER.replace("15", caret))?
+        std.json.Cursor.new(reply[0]).field("result")?.as_null()?
+    }
+    let _ = app.handle(CLOSE)?
+    // The first absent number is 3. The endpoint 9 deserves its own hover.
+    let range = published(app.handle(OPEN.replace("claim 9.", "claim 1-9."))?)?
+    assert range.len() == 1 && range[0].message.contains("Claim 2 refers to Claim 3,")
+    let endpoint = app.handle(HOVER.replace("15", "17"))?
+    let description = std.json.Cursor.new(endpoint[0]).field("result")?.field("contents")?.field("value")?.as_str()?
+    assert description.contains("Claim 9 ")
+    let resolved = app.handle(HOVER)?
+    assert std.json.Cursor.new(resolved[0]).field("result")?.field("contents")?.field("value")?.as_str()?.contains("A shade.")
+    let _ = app.handle(CLOSE)?
+    let same = published(app.handle(OPEN.replace("claim 9.", "claim 9-9."))?)?
+    assert same.len() == 1 && same[0].message.contains("Claim 2 refers to Claim 9,")
+    let hidden = app.handle(HOVER.replace("15", "17"))?
+    std.json.Cursor.new(hidden[0]).field("result")?.as_null()?
+}
+
+test "a missing hover remains available beyond the diagnostic limit" {
+    let app = server()
+    let _ = app.handle(INIT)?
+    let _ = app.handle(READY)?
+    let more = r#"\n   claim 9."#.repeat(100)
+    let warnings = published(app.handle(OPEN.replace("claim 9.", "claim 9.$more"))?)?
+    assert warnings.len() == 101 && warnings[100].code == .Some("warning-limit")
+    let last = HOVER.replace(r#""line":1,"character":15"#, r#""line":101,"character":9"#)
+    let reply = app.handle(last)?
+    let message = std.json.Cursor.new(reply[0]).field("result")?.field("contents")?.field("value")?.as_str()?
+    assert message == "Claim 9 has no heading in this draft."
+}

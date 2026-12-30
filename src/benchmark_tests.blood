@@ -1,0 +1,58 @@
+namespace uspatentls
+
+// Both snapshots and the initial index are built outside the timed loop.
+// Each step alternates the same edit and undo in a synthetic UTF-16 draft.
+priv fn fixture(count: u64, changed: bool, newline: bool) -> heme.Document {
+    let text = "What is claimed is:\n"
+    for id in 1..(count + 1) {
+        let middle = id == count / 2
+        let missing = changed && middle && !newline
+        if id == 1 { text.push("1. A collector with a tray and a sloped plate,\n") }
+        else {
+            let target = if missing { "claim 9999" } else if id > 3 && id % 5 == 0 { "claims 1 through 3" } else { "claim 1" }
+            text.push("$id. The collector of $target, wherein the tray\n")
+        }
+        if changed && middle && newline { text.push("    bears a 💧 mark and\n") }
+        text.push("    moves along a guide extending across an outlet.\n\n")
+    }
+    heme.Document.new("untitled:measurement", US_LANGUAGE.clone(), if changed { 2 } else { 1 }, move text, .Utf16)
+}
+
+priv fn time_edits(mut b: std.perf.Bencher, count: u64, newline: bool, incremental: bool) -> u64 {
+    let a = fixture(count, false, newline)
+    let z = fixture(count, true, newline)
+    let draft = parse(a)
+    let forward = true
+    let checksum: u64 = 0
+    while b.step() {
+        let doc: view heme.Document = if forward { z } else { a }
+        let previous: view heme.Document = if forward { a } else { z }
+        if !incremental || !reuse(mut draft, previous, doc) { draft = parse(doc) }
+        let warnings = findings(mut draft, doc)
+        checksum = checksum.wrapping_add(draft.claims.len() + draft.links.len() + warnings.len())
+        forward = !forward
+    }
+    checksum
+}
+
+pub fn bench_us_32_full(mut b: std.perf.Bencher) -> u64 { time_edits(mut b, 32, false, false) }
+pub fn bench_us_32_edit(mut b: std.perf.Bencher) -> u64 { time_edits(mut b, 32, false, true) }
+pub fn bench_us_512_full(mut b: std.perf.Bencher) -> u64 { time_edits(mut b, 512, false, false) }
+pub fn bench_us_512_edit(mut b: std.perf.Bencher) -> u64 { time_edits(mut b, 512, false, true) }
+pub fn bench_us_lines_full(mut b: std.perf.Bencher) -> u64 { time_edits(mut b, 512, true, false) }
+pub fn bench_us_lines_edit(mut b: std.perf.Bencher) -> u64 { time_edits(mut b, 512, true, true) }
+
+test "benchmark pairs exercise the localized edit and undo with the intended warning count" {
+    for newline in [true, false] {
+        let a = fixture(32, false, newline)
+        let z = fixture(32, true, newline)
+        let draft = parse(a)
+        assert draft.claims.len() == 32 && draft.links.len() == 31
+        assert findings(mut draft, a).is_empty()
+        assert reuse(mut draft, a, z) && equivalent(draft, parse(z))
+        let expected: u64 = if newline { 0 } else { 1 }
+        assert findings(mut draft, z).len() == expected && draft.reported_missing.len() == expected
+        assert reuse(mut draft, z, a) && equivalent(draft, parse(a))
+        assert findings(mut draft, a).is_empty() && draft.reported_missing.is_empty()
+    }
+}

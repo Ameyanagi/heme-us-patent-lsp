@@ -1,0 +1,58 @@
+namespace uspatentls
+
+// Only suppress a citation when the adjacent identifier has a recognizable
+// publication marker. Bound this lookaround even on very long pasted lines.
+priv fn us_publication_marker(s: str) -> bool {
+    if s.is_empty() { return false }
+    let start = s.floor_char_boundary(s.len() - std.num.min(s.len(), 48))
+    let raw: view str = s[start..]
+    let text = std.text.ascii_lower_str(raw.to_owned())
+    for word in ["patent no.", "patent no", "patent number", "pat. no.", "patent", "pat.",
+        "pub. no.", "publication no.", "application no.", "u.s.", "us", "ep", "wo", "jp"] {
+        if !text.ends_with(word) { continue }
+        let at = text.len() - word.len()
+        if at == 0 || !std.text.is_ascii_alnum(text.byte(at - 1)) { return true }
+    }
+    false
+}
+
+priv fn external_before(line: str, keyword: u64) -> bool {
+    if keyword == 0 { return false }
+    let from = line.floor_char_boundary(keyword - std.num.min(keyword, 128))
+    let s: view str = line[from..keyword]
+    let at = trimmed_end(s)
+    if at > 0 && (s.byte(at - 1) == ',' || s.byte(at - 1) == ':') { at = trimmed_end(s[..at - 1]) }
+    if at >= 2 && std.text.is_ascii_digit(s.byte(at - 1)) &&
+        (s.byte(at - 2) == 'A' || s.byte(at - 2) == 'B') {
+        at = trimmed_end(s[..at - 2])
+    }
+    if at == 0 || digit(s, s.floor_char_boundary(at - 1)).is_none() { return false }
+    while at > 0 {
+        let prev = s.floor_char_boundary(at - 1)
+        if digit(s, prev).is_none() && !is_space(s, prev) && !s.matches_at(prev, ",") &&
+            !s.matches_at(prev, "-") && !s.matches_at(prev, "－") && !s.matches_at(prev, "/") { break }
+        at = prev
+    }
+    let marker: view str = s[..at]
+    us_publication_marker(marker)
+}
+
+// Also recognize "claim 9 of U.S. Patent No. 9,123,456". Keep a local
+// reference earlier on the same line independent of this phrase.
+priv fn external_after(s: str, digits: u64) -> bool {
+    let .Some(n) = number(s, digits) else { return false }
+    let at = spaces(s, n.end)
+    if at == n.end || at == s.len() { return false }
+    let end = if after_word(s, at, "of") is .Some(end) { end }
+        else if after_word(s, at, "in") is .Some(end) { end }
+        else if after_word(s, at, "from") is .Some(end) { end }
+        else { return false }
+    let from = spaces(s, end)
+    let i = from
+    while i < s.len() && i - from < 48 {
+        if digit(s, i).is_some() { return us_publication_marker(s[from..i].trim_end_view()) }
+        if !std.text.is_ascii_alpha(s.byte(i)) && !is_space(s, i) && !s.matches_at(i, ".") { return false }
+        i += std.text.scalar_len(s.byte(i))
+    }
+    false
+}

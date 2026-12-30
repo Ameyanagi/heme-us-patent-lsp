@@ -1,0 +1,94 @@
+namespace uspatentls
+
+test "a conflicting filename or foreign language cannot acquire an index on open, change or reopen" {
+    let client = heme.TestClient.new(move server())?
+    let source = "1. A lamp.\n2. A lamp of claim 9."
+    let draft = snapshot(source.clone(), .Utf16, 1)
+    let range = parse(draft).links[0].first.range
+    for uri in ["file:///lamp.uspat", "untitled:Draft", "file:///lamp.jppat", "file:///lamp.JpPaT",
+        "file:///lamp.jppat?draft=1#here", "file:///lamp%2Ej%70pat", "untitled:lamp.jppat",
+        "file:///💡lamp%2E%6A%70%70%61%74#test.uspat"] {
+        for language in [US_LANGUAGE, "plaintext", "heme-patent-jp"] {
+            if language == US_LANGUAGE && (uri == "file:///lamp.uspat" || uri == "untitled:Draft") {
+                client.open(uri, language, source)?
+                assert client.diagnostics(uri).get()?.diagnostics.len() == 1
+                assert client.code_actions(uri, range)?.get()?.len() == 1
+                client.close(uri)?
+                continue
+            }
+            client.open(uri, language, source)?
+            assert client.messages().is_empty() && client.state().drafts.is_empty()
+            if language != US_LANGUAGE { assert client.workspace().documents.version(uri).is_none() }
+            client.replace(uri, "1. A base.\n2. A lamp of claim 8.")?
+            assert client.messages().is_empty() && client.state().drafts.is_empty()
+            let heading = heme.Position { line: 0, character: 0 }
+            assert client.symbols(uri)?.is_none()
+            assert client.hover(uri, heading)?.is_none()
+            assert client.definition(uri, heading)?.is_none()
+            assert client.references(uri, heading, true)?.is_none()
+            assert client.completion(uri, range.start)?.is_none()
+            assert (client.code_actions(uri, range)? ?? []).is_empty()
+            client.close(uri)?
+        }
+    }
+    client.shutdown()?
+}
+
+test "explicit US mode supports neutral names without using a filename as permission to parse" {
+    let client = heme.TestClient.new(move server())?
+    for uri in ["untitled:Untitled-1", "file:///new", "file:///scratch.txt", "file:///lamp.uspat",
+        "file:///notes.jppat.txt", "file:///light.uspat?other=.jppat", "file:///test%20folder/測定.txt"] {
+        client.open(uri, US_LANGUAGE, "1. A lamp.\n2. 💡 A lamp of claim 9.")?
+        let report = client.diagnostics(uri).get()?
+        assert report.diagnostics.len() == 1
+        let warning = report.diagnostics[0]
+        assert warning.source == .Some("heme-us-patent") && warning.code == .Some("missing-claim")
+        let selection = warning.range
+        let options = client.code_actions(uri, selection)?.get()?
+        assert options.len() == 1 && options[0].edit.changes[0].document.uri == uri
+        client.apply_action(options[0])?
+        assert client.diagnostics(uri).get()?.diagnostics.is_empty()
+        assert client.definition(uri, selection.start)?.get()?.len() == 1
+        client.close(uri)?
+    }
+    client.shutdown()?
+}
+
+test "raw didOpen does not use another language even with a US filename or matching claims" {
+    let app = server()
+    let _ = app.handle(INIT)?
+    let _ = app.handle(READY)?
+    for wrong in [true, false] {
+        let suffix = if wrong { "lamp.jppat" } else { "lamp.uspat" }
+        let language = if wrong { US_LANGUAGE } else { "heme-patent-jp" }
+        let packet = OPEN.replace("lamp.uspat", suffix).replace(US_LANGUAGE, language)
+        assert app.handle(packet)?.is_empty()
+        let result = app.handle(SYMBOLS.replace("lamp.uspat", suffix))?
+        std.json.Cursor.new(result[0]).field("result")?.as_null()?
+        let _ = app.handle(CLOSE.replace("lamp.uspat", suffix))?
+    }
+}
+
+test "a valid US didOpen takes effect on the same URI after an ignored wrong-mode didOpen" {
+    let app = server()
+    let _ = app.handle(INIT)?
+    let _ = app.handle(READY)?
+    let uri = "file:///lamp.uspat"
+    for language in ["heme-patent-jp", "plaintext", "HEME-PATENT-US", ""] {
+        assert app.handle(OPEN.replace(US_LANGUAGE, language))?.is_empty()
+        assert app.handle(FIX)?.is_empty()
+        assert app.documents().version(uri).is_none()
+        for request in [SYMBOLS, HOVER, HOVER.replace("hover", "definition"), REFS, HOVER.replace("hover", "completion")] {
+            let reply = app.handle(request)?
+            std.json.Cursor.new(reply[0]).field("result")?.as_null()?
+        }
+        // Deliberately omit didClose. An ignored open must not occupy the URI.
+        let report = published(app.handle(OPEN)?)?
+        assert report.len() == 1 && report[0].code == .Some("missing-claim")
+        assert app.documents().version(uri) == .Some(1)
+        assert published(app.handle(FIX)?)?.is_empty()
+        let response = app.handle(HOVER)?
+        assert std.json.Cursor.new(response[0]).field("result")?.field("contents")?.field("value")?.as_str()?.contains("A shade.")
+        let _ = app.handle(CLOSE)?
+    }
+}

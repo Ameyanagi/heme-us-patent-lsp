@@ -1,0 +1,149 @@
+namespace uspatentls
+
+test "US Quick Fixes replace exactly the selected number, reconnect navigation and survive undo" {
+    for uri in ["file:///dew.uspat", "untitled:draft"] {
+        for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+            let editor = heme.TestClient.with_options(move server(), move heme.TestOptions { encoding })?
+            assert editor.capabilities().code_actions is .Some(options) && options.kinds == ["quickfix"]
+            let original = exercise()
+            editor.open(uri, US_LANGUAGE, original)?
+            let report = editor.diagnostics(uri).get()?
+            assert report.diagnostics.len() == 1 && report.diagnostics[0].code == .Some("missing-claim")
+            let selected = report.diagnostics[0].range
+            let expected = std.json.encode(report.diagnostics)
+            let heading = editor.symbols(uri)?.get()?[1].selection_range
+            let choices = editor.code_actions(uri, selected)?.get()?
+            assert choices.len() == 3
+            for i in 0..choices.len() {
+                let option = choices[i]
+                assert option.kind == "quickfix" && option.disabled.is_none() && option.is_preferred.is_none()
+                assert option.title.contains(label(i + 1))
+                assert option.diagnostics.len() == 1 && std.json.encode(option.diagnostics) == expected
+                assert option.edit.changes.len() == 1
+                let change = option.edit.changes[0]
+                assert change.document.uri == uri && change.document.version == 1
+                assert change.edits.len() == 1 && change.edits[0].range == selected
+                assert change.edits[0].new_text == digits(i + 1, false)
+            }
+            for point in [selected.start, selected.end] {
+                let caret = heme.Range { start: point, end: point }
+                let hints = heme.CodeActionContext { only: .Some(["quickfix"]), trigger: .Automatic }
+                let automatic = editor.code_actions_with(uri, caret, move hints)?.get()?
+                assert automatic.len() == choices.len() && automatic[1].title == choices[1].title
+            }
+            assert editor.workspace().documents.get(uri).get()?.text() == original
+            editor.apply_action(choices[1])?
+            let updated = editor.diagnostics(uri).get()?
+            assert updated.version == .Some(2) && updated.diagnostics.is_empty()
+            let fixed = original.replace(digits(9, false), digits(2, false))
+            assert editor.workspace().documents.get(uri).get()?.text() == fixed
+            assert editor.code_actions(uri, selected)?.get()?.is_empty()
+            let definition = editor.definition(uri, selected.start)?.get()?
+            assert definition.len() == 1 && definition[0].range == heading
+            let uses = editor.references(uri, heading.start, false)?.get()?
+            assert uses.len() == 2 && uses[1].range == selected
+            editor.change(uri, move [heme.TextEdit { range: selected, new_text: digits(9, false) }])?
+            assert editor.workspace().documents.get(uri).get()?.text() == original
+            let undo = editor.diagnostics(uri).get()?
+            assert undo.version == .Some(3) && std.json.encode(undo.diagnostics) == expected
+            assert (try editor.apply_action(choices[1])) is .Err(heme.TestError.Unexpected)
+            assert editor.workspace().documents.get(uri).get()?.text() == original
+            editor.shutdown()?
+        }
+    }
+}
+
+test "action filtering and unrelated or stale hints never choose the location or the replacement" {
+    let editor = heme.TestClient.new(move server())?
+    let uri = "untitled:targets"
+    let text = "1. A clip.\n2. A bracket.\n3. A clip of claim 9.\n4. A pin of claim 9."
+    editor.open(uri, US_LANGUAGE, text)?
+    let report = editor.diagnostics(uri).get()?
+    let first = report.diagnostics[0].range
+    let last = report.diagnostics[1].range
+    let expected = std.json.encode(report.diagnostics[1])
+    let stale = report.diagnostics[0].reported()
+    let foreign = heme.ReportedDiagnostic {
+        range: last, message: "Replace some other word", source: .Some("other")
+        code: .Some(.Integer(42)), data_json: r#"{"replacement":"1234"}"#
+    }
+    let context = heme.CodeActionContext { diagnostics: [stale, foreign], only: .Some(["refactor", "quickfix"]) }
+    let options = editor.code_actions_with(uri, last, move context)?.get()?
+    assert options.len() == 2
+    assert std.json.encode(options[1].diagnostics[0]) == expected
+    assert options[1].edit.changes[0].edits[0].range == last
+    for filter in ["refactor", "source", "quick", "quickfix.other"] {
+        let filtered = heme.CodeActionContext { only: .Some([filter.clone()]) }
+        assert editor.code_actions_with(uri, last, move filtered)?.get()?.is_empty()
+    }
+    let broad = heme.Range { start: first.start, end: last.end }
+    assert editor.code_actions(uri, broad)?.get()?.is_empty()
+    editor.apply_action(options[1])?
+    let remaining = editor.diagnostics(uri).get()?
+    assert remaining.diagnostics.len() == 1 && remaining.diagnostics[0].range == first
+    let late = heme.CodeActionContext { diagnostics: [options[1].diagnostics[0].reported()] }
+    assert editor.code_actions_with(uri, last, move late)?.get()?.is_empty()
+    assert editor.workspace().documents.get(uri).get()?.text().ends_with("4. A pin of claim 2.")
+    editor.shutdown()?
+}
+
+test "edits and a close and reopen at the same numeric version invalidate old choices" {
+    let editor = heme.TestClient.new(move server())?
+    let uri = "file:///lamp.uspat"
+    let text = "1. A lamp.\r\n2. A shade of claim 9."
+    editor.open(uri, US_LANGUAGE, text)?
+    let range = editor.diagnostics(uri).get()?.diagnostics[0].range
+    let old = editor.code_actions(uri, range)?.get()?
+    assert old.len() == 1 && old[0].is_preferred.is_none()
+    editor.replace(uri, "1. A lamp.\r\n2. A shade of claim 8.")?
+    assert (try editor.apply_action(old[0])) is .Err(heme.TestError.Unexpected)
+    assert editor.workspace().documents.get(uri).get()?.text().ends_with("claim 8.")
+    editor.close(uri)?
+    assert (try editor.apply_action(old[0])) is .Err(heme.TestError.Unexpected)
+    editor.open(uri, US_LANGUAGE, text)?
+    assert (try editor.apply_action(old[0])) is .Err(heme.TestError.Unexpected)
+    assert editor.workspace().documents.get(uri).get()?.text() == text
+    let fresh = editor.code_actions(uri, range)?.get()?
+    editor.apply_action(fresh[0])?
+    assert editor.diagnostics(uri).get()?.diagnostics.is_empty()
+    editor.shutdown()?
+}
+
+test "a Quick Fix is absent for grouped, status, duplicate, ambiguous and unsuitable references" {
+    let editor = heme.TestClient.new(move server())?
+    let uri = "untitled:blocked"
+    let drafts: Vec<str> = [
+        "1. A lamp.\n2. A lamp of claims 1–9.", "1. A lamp.\n2. A lamp of claim 1 or 9.",
+        "1. A lamp.\n1. A lamp.\n2. A lamp of claim 9.", "1. A lamp.\n2. A lamp of claim 2.",
+        "1. A lamp.\nClaims 3, 4 (canceled)\n5. A lamp of claim 9.", "1. A lamp of claim 9.\n2. A shade.",
+        "1. A lamp of any preceding claim.\n2. A lamp of claim 9."]
+    for text in drafts {
+        editor.open(uri, US_LANGUAGE, text)?
+        let warnings = editor.diagnostics(uri).get()?.diagnostics.clone()
+        assert !warnings.is_empty()
+        for warning in warnings {
+            assert editor.code_actions(uri, warning.range)?.get()?.is_empty()
+        }
+        editor.close(uri)?
+    }
+    editor.shutdown()?
+}
+
+test "malformed diagnostic hints cannot supply a replacement or suppress a genuine warning" {
+    let app = server()
+    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"workspace":{"workspaceEdit":{"documentChanges":true}},"textDocument":{"codeAction":{"codeActionLiteralSupport":{"codeActionKind":{"valueSet":["quickfix"]}},"isPreferredSupport":true}}}}}"#
+    let _ = app.handle(init)?
+    let _ = app.handle(READY)?
+    let report = published(app.handle(OPEN)?)?
+    let request = r#"{"jsonrpc":"2.0","id":8,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"file:///lamp.uspat"},"range":{"start":{"line":1,"character":15},"end":{"line":1,"character":16}},"context":{"diagnostics":[null,{"range":"broken","code":false},{"range":{"start":{"line":9,"character":0},"end":{"line":1,"character":2}},"message":"obsolete"},{"range":{"start":{"line":1,"character":15},"end":{"line":1,"character":16}},"source":"heme-us-patent","code":"missing-claim","message":"old","data":{"replace":"777"}}]}}}"#
+    let response = app.handle(request)?
+    let actions = std.json.Cursor.new(response[0]).field("result")?.decode<Vec<heme.CodeActionResult>>()?
+    assert actions.len() == 1 && actions[0].edit.changes[0].edits[0].new_text == "1"
+    assert actions[0].is_preferred.is_none() && std.json.encode(actions[0].diagnostics) == std.json.encode(report)
+    let _ = app.handle(FIX)?
+    let stale = app.handle(request)?
+    assert std.json.Cursor.new(stale[0]).field("result")?.decode<Vec<heme.CodeActionResult>>()?.is_empty()
+    let old_client = server()
+    let first = old_client.handle(INIT)?
+    assert std.json.Cursor.new(first[0]).field("result")?.field("capabilities")?.get_field("codeActionProvider")?.is_none()
+}

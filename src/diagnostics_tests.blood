@@ -1,0 +1,169 @@
+namespace uspatentls
+
+priv fn diagnostics(draft: Draft) -> Vec<heme.Diagnostic> {
+    let report = diagnostics_for(draft, "untitled:claims")
+    move report.warnings
+}
+
+test "later headings resolve earlier explicit links, numbering gaps alone are quiet" {
+    let draft = us("1. A hinge according to claim 14.\n14. A lock.")
+    assert diagnostics(draft).is_empty()
+}
+
+test "one warning per broken range identifies the first absent ID without expanding it" {
+    let draft = us("2. A leaf.\n1. A housing.\n6. The housing of claims 1–6 or 2-999999.")
+    let warnings = diagnostics(draft)
+    assert warnings.len() == 2
+    for warning in warnings {
+        assert warning.severity == .Warning
+        assert warning.source == .Some("heme-us-patent")
+        assert warning.code == .Some("missing-claim")
+        assert warning.message == "Claim 6 refers to Claim 3, which has no heading in this draft."
+        assert warning.range.start.line == 2
+    }
+    assert warnings[0].range == span(draft.links[0])
+    assert mention(draft.links[0], 4) == .Some(warnings[0].range)
+    assert mention(draft.links[0], 6) == .Some(draft.links[0].last.range)
+    assert mention(draft.links[0], 7).is_none()
+}
+
+test "repeated numbers in a list are distinct from separate references" {
+    let draft = us("1. A coupler.\n2. A cover.\n3. A body of claims 1, 2, or 1 with the coupler of claim 1.")
+    let warnings = diagnostics(draft)
+    assert warnings.len() == 1
+    assert warnings[0].code == .Some("repeated-reference")
+    assert warnings[0].range == draft.links[2].first.range
+    assert draft.links[3].repeated.is_none()
+}
+
+test "duplicate headings and references use the same normalized identity" {
+    let draft = us("１２. A base.\n12. A shade.\n13. A lamp of claim １２ or １９.")
+    let warnings = diagnostics(draft)
+    assert warnings.len() == 2
+    assert warnings[0].code == .Some("duplicate-claim")
+    assert warnings[0].message == "Claim 12 already has a heading on line 1."
+    assert warnings[0].range.start.line == 1
+    assert warnings[1].code == .Some("missing-claim")
+    assert warnings[1].message == "Claim 13 refers to Claim 19, which has no heading in this draft."
+    assert warnings[1].range == draft.links[1].first.range
+    assert draft.ambiguous.contains(12)
+}
+
+test "self reference and backwards range are independent structural warnings" {
+    let draft = us("1. A foot.\n2. A frame of claims １～２ and claims ２～１.")
+    let warnings = diagnostics(draft)
+    assert warnings.len() == 2
+    assert warnings[0].code == .Some("self-reference")
+    assert warnings[0].range == draft.links[0].last.range
+    assert warnings[1].code == .Some("reversed-range")
+    assert warnings[1].range == span(draft.links[1])
+}
+
+test "very noisy drafts report an explicit limit" {
+    let warnings = diagnostics(us("1. A case.\n${" of claim 2".repeat(128)}"))
+    assert warnings.len() == 101
+    assert warnings[100].code == .Some("warning-limit") && warnings[100].severity == .Information
+    let limited = diagnostics(Draft { limited: true })
+    assert limited.len() == 1 && limited[0].code == .Some("draft-limit")
+}
+
+test "a one-number interval is one citation even when both endpoints are printed" {
+    let draft = us("1. A tray.\n2. A body of claims 1-1.")
+    assert diagnostics(draft).is_empty()
+    assert draft.links.len() == 1
+    assert mention(draft.links[0], 1) == .Some(span(draft.links[0]))
+}
+
+test "first missing number agrees with an independent small exhaustive walk" (seed: u64, mut t: std.Tape) {
+    let high = 1 + t.pick(40)
+    let text = "100. A draft of claims 1-$high. # $seed\n"
+    let absent: u64 = 0
+    for id in 1..(high + 1) {
+        if t.pick(5) != 0 { text.push("$id. Item.\n") }
+        else if absent == 0 { absent = id }
+    }
+    let warnings = diagnostics(us(text))
+    if absent == 0 { assert warnings.is_empty() }
+    else {
+        assert warnings.len() == 1
+        assert warnings[0].message == "Claim 100 refers to Claim $absent, which has no heading in this draft."
+    }
+}
+
+test "ordinary quantities following a claim leave only the first citation" {
+    for phrase in [
+        "composition of claim 1 and 5 wt% surfactant.",
+        "kit of claim 1, and 12 screws.",
+        "of claim 1 to 10 mm thick.",
+        "of claim 1 and 50% or more filler.",
+        "of claim 1, or 2-inch strips.",
+        "of claim 1 and 20 °C.",
+        "of claim 1 and 3.5 mL couplant."
+    ] {
+        let draft = us("1. A base.\n2. A $phrase")
+        assert draft.links.len() == 1
+        assert draft.links[0].first.id == 1 && draft.links[0].last.id == 1
+        assert diagnostics(draft).is_empty()
+    }
+    let plural = us("1. A body.\n2. A lid.\n3. The cover of claims 1 or 2, 10 mm long.")
+    assert plural.links.len() == 2
+    assert diagnostics(plural).is_empty()
+}
+
+test "explicit list contexts and unambiguous alternatives still report absent claims" {
+    for phrase in [
+        "claim 1 or 9, wherein the housing is red.",
+        "claims 1 and/or 9.",
+        "claims 1; 2; or 9.",
+        "any one of claim 1, 2 or 9.",
+        "claim 1 or claim 9 made by a casting process.",
+        "claims 1 or 9 further comprising a sensor."
+    ] {
+        let draft = us("1. A base.\n2. A handle.\n3. The housing of $phrase")
+        let warnings = diagnostics(draft)
+        assert warnings.len() == 1
+        assert warnings[0].message == "Claim 3 refers to Claim 9, which has no heading in this draft."
+    }
+}
+
+test "Unicode hyphens, mathematical minus and tildes form compact ranges" {
+    for connector in ["‑", "‐", "−", "~", "–", "—", "-"] {
+        let draft = us("1. A base.\n3. A case.\n4. A stand of claims 1${connector}3.")
+        assert draft.links.len() == 1 && draft.links[0].last.id == 3
+        let warnings = diagnostics(draft)
+        assert warnings.len() == 1
+        assert warnings[0].message == "Claim 4 refers to Claim 2, which has no heading in this draft."
+    }
+}
+
+test "measurements after a range and em dash parentheticals are not additional targets" {
+    let draft = us("1. A base.\n2. A cup.\n3. A lamp.\n4. The lamp of claims 1–3, 25 mm wide.\n5. A base of claim 1—25 mm wide—comprising a lid.")
+    assert draft.links.len() == 2
+    assert draft.links[0].first.id == 1 && draft.links[0].last.id == 3
+    assert draft.links[1].first == draft.links[1].last
+    assert diagnostics(draft).is_empty()
+}
+
+test "an explicit final conjunction disambiguates a singular US comma list" {
+    let draft = us("1. A base.\n2. A holder of claim 1, 99, or 100.")
+    assert draft.links.len() == 3
+    let warnings = diagnostics(draft)
+    assert warnings.len() == 2
+    assert warnings[0].message == "Claim 2 refers to Claim 99, which has no heading in this draft."
+    assert warnings[1].message == "Claim 2 refers to Claim 100, which has no heading in this draft."
+    let ordinary = us("1. A kit.\n2. The kit of claim 1, 12 screws or 5 bolts.")
+    assert ordinary.links.len() == 1
+}
+
+test "the same absent number points back to each distinct owner but never attributes an ambiguous owner" {
+    let draft = us("1. A tray.\n2. A tray of claim 9.\n3. A lid of claim 9.\n4. A tray of claim 9.\n4. A lid.")
+    let warnings = diagnostics(draft)
+    assert warnings.len() == 4 && warnings[0].code == .Some("duplicate-claim")
+    assert warnings[1].message.starts_with("Claim 2 refers to Claim 9,")
+    assert warnings[2].message.starts_with("Claim 3 refers to Claim 9,")
+    assert warnings[3].message == "Claim 9 has no heading in this draft."
+    for i in 1..4 {
+        assert warnings[i].range == draft.links[i - 1].first.range
+        assert warnings[i].code == .Some("missing-claim")
+    }
+}

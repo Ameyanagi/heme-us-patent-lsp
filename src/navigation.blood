@@ -1,0 +1,127 @@
+namespace uspatentls
+
+priv fn outline(mut session: Session, ctx: heme.Context) -> heme.Answer<Vec<heme.DocumentSymbol>> {
+    let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
+    let symbols: Vec<heme.DocumentSymbol> = []
+    for claim in draft.claims {
+        symbols.push(heme.DocumentSymbol {
+            name: label(claim.heading.id)
+            kind: .Module
+            range: claim.block
+            selection_range: claim.heading.range
+            detail: if claim.preview.is_empty() { .None } else { .Some(claim.preview.clone()) }
+        })
+    }
+    .Value(symbols)
+}
+
+priv fn insertion_slot(prefix: str, body: u64) -> Option<Slot> {
+    // Inserting at "claim|" would concatenate the word and the number.
+    if !prefix.is_empty() && std.text.is_ascii_alpha(prefix.byte(prefix.len() - 1)) {
+        return .None
+    }
+    trailing_slot(prefix, first_slot(prefix, body), false)
+}
+
+// A wrapped list may have an item on each line. Rewind only through
+// adjacent lines starting with digits, then replay from the introducer.
+priv fn wrapped_insertion(doc: heme.Document, claim: Claim, line: u64, prefix: str) -> Option<Slot> {
+    let heading = claim.heading.range.end
+    if line <= heading.line || line > claim.block.end.line + 1 { return .None }
+    let start = spaces(prefix, 0)
+    let joined = us_conjunction(prefix, start) is .Some(end) && spaces(prefix, end) == prefix.len()
+    if start < prefix.len() && !joined && digit(prefix, start).is_none() { return .None }
+    if !prefix.is_empty() && std.text.is_ascii_alpha(prefix.byte(prefix.len() - 1)) { return .None }
+    let from = line - 1
+    while from > heading.line {
+        let previous = doc.line(from)?
+        if digit(previous, spaces(previous, 0)).is_none() { break }
+        from -= 1
+    }
+    let pending: Option<Slot> = .None
+    for i in from..line {
+        let text = doc.line(i)?
+        if comment_start(text) != text.len() { pending = .None; continue }
+        let at = if i == heading.line { doc.offset_at(heading)? - doc.line_start(i)? } else { spaces(text, 0) }
+        let wrapped = wrapped_slot(text, at, pending)
+        let initial = if wrapped.is_some() { wrapped } else { first_slot(text, at) }
+        pending = trailing_slot(text, initial, joined && i + 1 == line)
+    }
+    if start == prefix.len() { return pending }
+    if joined && pending is .Some(slot) && slot.part == .Alternative && slot.plural {
+        return .Some(Slot { at: prefix.len(), part: .Alternative, plural: false })
+    }
+    trailing_slot(prefix, wrapped_slot(prefix, start, pending), false)
+}
+
+// The existing index has context on both sides of the caret. In particular
+// a later "or" can establish that the preceding comma starts a real list.
+priv fn indexed_number(draft: Draft, range: heme.Range) -> bool {
+    let after = std.slice.partition_point(draft.links, |link| { link.first.range.start.at_or_before(range.start) })
+    if after == 0 { return false }
+    let link = draft.links[after - 1]
+    link.first.range == range || link.last.range == range
+}
+
+priv fn suggestions(doc: heme.Document, draft: Draft, point: heme.Position) -> Option<heme.CompletionList> {
+    let line = doc.line(point.line)?
+    let start_line = doc.line_start(point.line)?
+    let cursor = doc.offset_at(point)? - start_line
+    if cursor > comment_start(line) { return .None }
+    let current = std.slice.partition_point(draft.claims, |claim| { claim.block.start.at_or_before(point) })
+    if current == 0 { return .None }
+    let active = draft.claims[current - 1]
+    let body = if active.heading.range.end.line == point.line { doc.offset_at(active.heading.range.end)? - start_line } else { 0 }
+    if cursor < body { return .None }
+
+    let start = cursor
+    while start > body {
+        let previous = line.floor_char_boundary(start - 1)
+        if digit(line, previous).is_none() { break }
+        start = previous
+    }
+    let end = cursor
+    while digit(line, end).is_some() { end += std.text.scalar_len(line.byte(end)) }
+    let range = doc.line_range(point.line, start, end)?
+    if start < end {
+        if !indexed_number(draft, range) { return .None }
+    } else {
+        let lead: view str = line[..start]
+        let local = point.at_or_before(active.block.end) && insertion_slot(lead, body).is_some()
+        if !local && wrapped_insertion(doc, active, point.line, lead).is_none() { return .None }
+    }
+    let wide = if cursor > start { line.byte(cursor - 1) >= 128 }
+        else if start < end { line.byte(start) >= 128 }
+        else { false }
+    let prefix: view str = line[start..cursor]
+    let narrow = ""
+    for c in prefix.chars() { narrow.push_scalar(if c >= 0xff10 { c - 0xfee0 } else { c }) }
+    let cut = if wide { narrow.len() * 3 } else { narrow.len() }
+    let items: Vec<heme.CompletionItem> = []
+    for i in 0..(current - 1) {
+        let claim = draft.claims[i]
+        let id = claim.heading.id
+        if draft.ambiguous.contains(id) || id == active.heading.id { continue }
+        if !"$id".starts_with(narrow) { continue }
+        // Leave the existing spelling untouched, even in a mixed-width
+        // prefix. Continue in the width of the most recently typed digit.
+        let numeral = digits(id, wide)
+        let replacement = "$prefix${numeral[cut..]}"
+        items.push(heme.CompletionItem {
+            label: label(id)
+            kind: .Reference
+            detail: .Some(claim.preview.clone())
+            sort_text: .Some("${1000000 + id}")
+            filter_text: .Some(replacement.clone())
+            text_edit: .Some(heme.TextEdit { range, new_text: replacement })
+        })
+    }
+    .Some(heme.CompletionList { items })
+}
+
+priv fn complete(mut session: Session, ctx: heme.Context, point: heme.Position, _trigger: heme.CompletionTrigger)
+    -> heme.Answer<heme.CompletionList> {
+    let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
+    let .Some(list) = suggestions(ctx.document, draft, point) else { return .Empty }
+    .Value(list)
+}

@@ -1,0 +1,215 @@
+namespace uspatentls
+
+// Short version of the bundled exercise. Keep the final sentence and
+// the distinguishing words in Claim 2 so ranges and titles are realistic.
+priv fn exercise() -> str {
+    "What is claimed is:\n1. A dew collector with a sloped plate.\n2. The dew collector of claim 1, wherein the plate carries\n   a row of ribs.\n3. The dew collector of claim 1, with a screen.\n4. The dew collector of claims 1–3, with guides.\n5. A tray bearing a “💧” mark for the dew collector of claim 9."
+}
+
+test "the sample replaces just the missing number by Claim 2 in every encoding" {
+    for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+        let doc = snapshot(exercise(), encoding, 1)
+        let draft = parse(doc)
+        let warnings = findings(mut draft, doc)
+        assert warnings.len() == 1 && warnings[0].code == .Some("missing-claim")
+        let range = warnings[0].range
+        let options = repair_candidates(doc, draft, range)
+        // Claim 4 contains a range. The earlier single references in
+        // Claims 2 and 3 lead to Claim 1.
+        assert options.len() == 3
+        for i in 0..options.len() {
+            assert options[i].edit.range == range && options[i].edit.new_text == digits(i + 1, false)
+            assert options[i].title.starts_with("Change reference to Claim ")
+            assert options[i].title.contains(label(i + 1))
+        }
+        let choice = options[1]
+        assert choice.title.contains("The dew collector of claim 1, wherein")
+        let a = doc.offset_at(range.start) ?? 0
+        let b = doc.offset_at(range.end) ?? 0
+        assert doc.text()[a..b] == digits(9, false)
+        let text = "${doc.text()[..a]}${choice.edit.new_text}${doc.text()[b..]}"
+        let next = snapshot(move text, encoding, 2)
+        assert reuse(mut draft, doc, next)
+        assert findings(mut draft, next).is_empty()
+        assert repair_candidates(next, draft, range).is_empty()
+        assert locations(draft, next, 2, true, false).len() == 1
+        assert locations(draft, next, 2, false, true).len() == 2
+        assert reuse(mut draft, next, doc)
+        assert findings(mut draft, doc).len() == 1
+        assert repair_candidates(doc, draft, range).len() == 3
+    }
+}
+
+priv fn choices(move text: str) -> Vec<Repair> from {} {
+    let doc = snapshot(move text, .Utf16, 1)
+    let draft = parse(doc)
+    let _ = findings(mut draft, doc)
+    if draft.reported_missing.is_empty() { return [] }
+    let range = draft.reported_missing[draft.reported_missing.len() - 1].range
+    repair_candidates(doc, draft, range)
+}
+
+test "only an exact published warning or a caret in or immediately after its digits can be selected" {
+    let doc = snapshot("1. A lamp.\n2. The lamp of claim 99.", .Utf16, 1)
+    let draft = parse(doc)
+    let range = draft.links[0].first.range
+    assert repair_candidates(doc, draft, range).is_empty()
+    let _ = findings(mut draft, doc)
+    for col in 19..24 {
+        let p = heme.Position { line: 1, character: col }
+        let result = repair_candidates(doc, draft, heme.Range { start: p, end: p })
+        assert result.len() == if col >= 21 && col <= 23 { 1 } else { 0 }
+    }
+    let half = heme.Position { line: 1, character: range.start.character + 1 }
+    let partial = heme.Range { start: range.start, end: half }
+    let broad = heme.Range { start: draft.claims[1].block.start, end: range.end }
+    for selection in [partial, broad, draft.claims[0].heading.range, draft.claims[1].heading.range] {
+        assert repair_candidates(doc, draft, selection).is_empty()
+    }
+    let replaced = snapshot(doc.text().to_owned().replace("99", "98"), .Utf16, 2)
+    assert repair_candidates(replaced, draft, range).is_empty()
+    let switched = heme.Document.new("untitled:draft", "plaintext", 2, doc.text().to_owned(), .Utf16)
+    assert repair_candidates(switched, draft, range).is_empty()
+}
+
+test "missing endpoints, implicit gaps, alternative lists, incomplete groups and quantities stay untouched" {
+    for text in ["claims 1–9.", "claim 9-9.", "claim 9, 10 or 11.", "claims 1 through 3.",
+        "claim 1 or claim 9.", "claim 9 and claim 1.", "claim 9 and 8.", "claim 1 or\n   9.",
+        "claims 9.", "any one of claim 9.", "claim 9 or", "claim 9-", "claim 9 and 20–30 mm spacing.",
+        "claim 9, 12 screws.", "claim 9—25 mm wide—comprising a lid.", "claim\n    9."] {
+        assert choices("1. A pin.\n3. A version of $text").is_empty()
+    }
+}
+
+test "duplicates, status listings, mixed or padded numbers and absent candidates suppress repairs" {
+    for text in ["1. A pin.\n1. A clip.", "1. A pin.\n3. A clip.", "1. (original) A pin.",
+        "1. A pin.\nClaims 8–10 (canceled):", "1. A pin.\nClaim 9: (not entered)", "1. A pin.\n9. (cancelled)",
+        "Claim 1 (withdrawn – currently amended): A clip.", "1. A pin of claim 1.", "1. A pin of claim 3.",
+        "1. A pin of claim 2.\n2. A screw of claim 1.", "1. A pin of claim 7.", "1.", "4. A later number."] {
+        assert choices("$text\n3. A version of claim 9.").is_empty()
+    }
+    assert choices("1. A pin.\n2. (new) A version of claim 9.").is_empty()
+    assert choices("3. A version of claim 9.\n1. A later pin.").is_empty()
+    for digits in ["09", "０９", "9９", "９9"] {
+        assert choices("1. A pin.\n2. A version of claim $digits.").is_empty()
+    }
+}
+
+test "titles are short and single-line, unsafe snippets and self or later targets are excluded" {
+    let options = choices("8. An inverted number.\n1. An ${"💧".repeat(60)} object.\n2. A pin.\n4. A clip of claim 9, wherein a pin slides.\n3. A later pin.")
+    assert options.len() == 2 && options[0].edit.new_text == "1" && options[1].edit.new_text == "2"
+    assert options[0].title.ends_with("…") && options[0].title.len() < 240
+    for control in ["\t", "$(warning)", "\u{202e}", "\u{2067}", "\u{200b}"] {
+        assert choices("1. A $control pin.\n2. A version of claim 9.").is_empty()
+    }
+    let many = ""
+    for i in 1..101 { many.push("$i. A light $i.\n") }
+    let result = choices("${many}101. A version of claim 999.")
+    assert result.len() == MAX_REPAIRS && result.len() <= 5
+    for i in 0..result.len() { assert result[i].edit.new_text == "${i + 1}" }
+}
+
+test "each candidate preserves the reference script and changes only its exact digits" (seed: u64, mut t: std.Tape) {
+    let encoding: heme.Encoding = match t.pick(3) { 0 => .Utf8, 1 => .Utf16, _ => .Utf32 }
+    let id = t.pick(499999) + 1
+    let wide = seed % 2 == 0
+    let missing = digits(t.pick(499998) + 500001, wide)
+    let n = digits(id, !wide)
+    let text = "$n. A lamp.\r\n500000. 💡 A lamp of claim $missing."
+    let doc = snapshot(move text, encoding, 1)
+    let draft = parse(doc)
+    let warnings = findings(mut draft, doc)
+    assert warnings.len() == 1 && warnings[0].code == .Some("missing-claim")
+    let choices = repair_candidates(doc, draft, warnings[0].range)
+    assert choices.len() == 1
+    let edit = choices[0].edit
+    assert edit.range == warnings[0].range && edit.new_text == digits(id, wide)
+    let a = doc.offset_at(edit.range.start) ?? 0
+    let b = doc.offset_at(edit.range.end) ?? 0
+    assert doc.text()[a..b] == missing
+    let after = snapshot("${doc.text()[..a]}${edit.new_text}${doc.text()[b..]}", encoding, 2)
+    assert reuse(mut draft, doc, after)
+    assert findings(mut draft, after).is_empty() && draft.links[0].first.id == id
+}
+
+test "status and missing-heading guards follow edits and ignore status words in comments" {
+    let text = "1. A lamp. // (new)\n2. The lamp of claim 9."
+    let old = snapshot(text.clone(), .Utf16, 1)
+    let draft = parse(old)
+    let range = findings(mut draft, old)[0].range
+    assert repair_candidates(old, draft, range).len() == 1
+    for body in ["1. (new) A lamp.", "Claim 1 (original): A lamp.", "1.\n  (new) A lamp."] {
+        let doc = snapshot(text.replace("1. A lamp.", body), .Utf16, 2)
+        assert reuse(mut draft, old, doc) && equivalent(draft, parse(doc))
+        let current = findings(mut draft, doc)[0].range
+        assert repair_candidates(doc, draft, current).is_empty()
+        assert reuse(mut draft, doc, old)
+        let _ = findings(mut draft, old)
+        assert repair_candidates(old, draft, range).len() == 1
+    }
+    for heading in ["Claim 9", "Claims 9-11 (canceled)", "Claim 9: (not entered)"] {
+        let doc = snapshot("$text\n$heading", .Utf16, 3)
+        assert !reuse(mut draft, old, doc)
+        let listing = parse(doc)
+        let at = findings(mut listing, doc)[0].range
+        assert repair_candidates(doc, listing, at).is_empty()
+        let changed = snapshot("${text.replace("claim 9", "claim 99")}\n$heading", .Utf16, 4)
+        assert reuse(mut listing, doc, changed) && equivalent(listing, parse(changed))
+        let moved = findings(mut listing, changed)[0].range
+        assert repair_candidates(changed, listing, moved).is_empty()
+    }
+}
+
+test "an unreported missing number cannot be repaired using the warning summary" {
+    let text = "1. A lamp.\n"
+    for id in 2..104 { text.push("$id. A lamp of claim 999.\n") }
+    let doc = snapshot(move text, .Utf16, 1)
+    let draft = parse(doc)
+    let warnings = findings(mut draft, doc)
+    assert draft.reported_missing.len() == WARNING_LIMIT && warnings[WARNING_LIMIT].code == .Some("warning-limit")
+    assert repair_candidates(doc, draft, warnings[WARNING_LIMIT - 1].range).len() == 1
+    assert repair_candidates(doc, draft, warnings[WARNING_LIMIT].range).is_empty()
+    assert repair_candidates(doc, draft, draft.links[WARNING_LIMIT + 1].first.range).is_empty()
+}
+
+test "nonstandard status markers cannot supply or receive a repair" {
+    for body in ["(Canceled herewith)", "[Canceled]", "Canceled.", "Cancelled.", "[Cancelled herewith]"] {
+        assert choices("1. $body\n2. A lamp of claim 9.").is_empty()
+        assert choices("1. A lamp.\n2. $body A lamp of claim 9.").is_empty()
+    }
+}
+
+test "unparsed or foreign dependencies in the source, target or its ancestors block repair" {
+    for phrase in ["any preceding claim", "claims one or two", "the previous claim.", "claims 1/7",
+        "U.S. Pat. No. 9,123,456 claim 9, wherein", "any earlier claim\n   or claims two and three"] {
+        assert choices("1. A lamp of $phrase.\n2. A lamp of claim 1.\n3. A shade of claim 9.").is_empty()
+        assert choices("1. A lamp.\n2. The lamp of $phrase\n   or a shade of claim 9.").is_empty()
+    }
+    assert choices("1. A lamp.\n2. U.S. Pat. No. 9,123,456 claim 9, wherein the lamp is blue.").is_empty()
+}
+
+test "bounded choices count only eligible omissions and expose differing words past a shared opening" {
+    let stem = "A detector with a light source attached to a frame and having"
+    let options = choices("1. $stem red pins.\n2. $stem blue pins.\n3. A lens.\n4. A shade.\n5. A cap of claim 88.\n6. A pin of claim 2.\n7. A lamp of claim 9.")
+    assert options.len() == 4
+    assert options[0].title.contains("red") && options[1].title.contains("blue")
+    assert options[3].title.contains("1 omitted")
+}
+
+test "a status list between claims suppresses repairs without adding local warnings" {
+    for row in ["Claims 3, 4 (canceled)", "Claims 3 and 4 (canceled)", "Claims 3, 4 and 6–8 (canceled)"] {
+        let text = "1. A device.\n2. The device of claim 1.\n$row\n5. The device of claim 9."
+        let draft = us(text)
+        let warnings = diagnostics(draft)
+        assert draft.listing_marker && draft.links.len() == 2
+        assert warnings.len() == 1 && warnings[0].message.starts_with("Claim 5 refers to Claim 9,")
+        assert choices(text.clone()).is_empty()
+    }
+    assert choices("1. (Withdrawn - Previously Presented) A pin.\n2. A pin of claim 9.").is_empty()
+}
+
+test "deleting a list or range number cannot turn the remaining explicit word into a single reference" {
+    for lead in ["claim , ", "claim or ", "claim - ", "through ", "or ", "and/or ", "claims one and "] {
+        assert choices("1. A pin.\n2. A pin of ${lead}claim 9.").is_empty()
+    }
+}

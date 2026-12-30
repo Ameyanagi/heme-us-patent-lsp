@@ -1,0 +1,316 @@
+namespace uspatentls
+
+// All offsets in the scanner are byte boundaries within a single line. Keep
+// the original spelling, including width, separate from the numeric identity.
+@derive(Copy, Eq, Show)
+priv struct Number {
+    id: u64
+    start: u64
+    end: u64
+}
+
+@derive(Copy)
+priv struct Heading {
+    number: Number
+    body: u64
+    has_status: bool = false
+}
+
+@derive(Copy)
+priv struct Intro {
+    digits: u64
+    plural: bool
+}
+
+priv fn is_space(s: str, at: u64) -> bool {
+    let c = std.text.decode_char(s, at).c
+    c == 0x20 || c == 9 || c == 0x3000 || c == 0xa0 || (at == 0 && c == 0xfeff)
+}
+
+priv fn spaces(s: str, from: u64) -> u64 {
+    let at = from
+    while at < s.len() && is_space(s, at) { at += std.text.scalar_len(s.byte(at)) }
+    at
+}
+
+priv fn trimmed_end(s: str) -> u64 {
+    let end = s.len()
+    while end > 0 {
+        let prev = s.floor_char_boundary(end - 1)
+        if !is_space(s, prev) { break }
+        end = prev
+    }
+    end
+}
+
+priv fn comment_start(line: str) -> u64 {
+    // A screw size, e.g. #8, is still prose even on an indented line.
+    let from = spaces(line, 0)
+    if line.matches_at(from, "#") && digit(line, from + 1).is_none() { return from }
+    while from < line.len() {
+        let .Ok(at) = try line.find_from("//", from) else { break }
+        if at == 0 || is_space(line, line.floor_char_boundary(at - 1)) { return at }
+        from = at + 1
+    }
+    line.len()
+}
+
+priv fn digit(s: str, at: u64) -> Option<u64> {
+    if at >= s.len() { return .None }
+    let c = std.text.decode_char(s, at).c
+    if c >= 48 && c <= 57 { return .Some(c.to_u64() - 48) }
+    if c >= 0xff10 && c <= 0xff19 { return .Some(c.to_u64() - 0xff10) }
+    .None
+}
+
+priv fn number(s: str, at: u64) -> Option<Number> {
+    let end = at
+    let id: u64 = 0
+    let count: u64 = 0
+    while digit(s, end) is .Some(n) {
+        if count == 6 { return .None }
+        id = id * 10 + n
+        end += std.text.scalar_len(s.byte(end))
+        count += 1
+    }
+    if id == 0 { return .None }
+    if end < s.len() {
+        let next = s.byte(end)
+        if std.text.is_ascii_alpha(next) || next == '_' { return .None }
+        let c = std.text.decode_char(s, end).c
+        if (c >= 0xff21 && c <= 0xff3a) || (c >= 0xff41 && c <= 0xff5a) { return .None }
+        if next == '.' && digit(s, end + 1).is_some() { return .None }
+        if s.matches_at(end, "．") && digit(s, end + "．".len()).is_some() { return .None }
+    }
+    .Some(Number { id, start: at, end })
+}
+
+priv fn heading(s: str, start: u64) -> Option<Heading> {
+    let named = s.matches_at(start, "Claim") || s.matches_at(start, "CLAIM")
+    let at = if named { spaces(s, start + 5) } else { start }
+    if named && at == start + 5 { return .None }
+    let n = number(s, at)?
+    let body = n.end
+    if s.matches_at(body, ".") || (named && s.matches_at(body, ":")) { body += 1 }
+    else if !named { return .None }
+    if body < s.len() && spaces(s, body) == body { return .None }
+    let has_status = false
+    if status(s, spaces(s, body)) is .Some(tag) {
+        has_status = true
+        body = tag.end
+        if s.matches_at(body, ":") || s.matches_at(body, ".") { body += 1 }
+    } else if body == n.end { return .None }
+    .Some(Heading { number: n, body, has_status })
+}
+
+priv fn incomplete_heading(s: str) -> bool {
+    if !s.starts_with("Claim") && !s.starts_with("CLAIM") { return false }
+    let at = spaces(s, 5)
+    at > 5 && number(s, at) is .Some(n) && n.end == s.len()
+}
+
+priv fn folded_at(s: str, at: u64, word: str) -> bool {
+    let end = at + word.len()
+    end <= s.len() && s.is_char_boundary(end) && std.text.eq_ignore_ascii_case(s[at..end], word)
+}
+
+priv fn word_before(s: str, before: u64, word: str) -> Option<u64> {
+    let end = trimmed_end(s[..before])
+    if end == before || end < word.len() { return .None }
+    let at = end - word.len()
+    if !s.is_char_boundary(at) || !folded_at(s, at, word) { return .None }
+    if at > 0 && std.text.is_ascii_alnum(s.byte(at - 1)) { return .None }
+    .Some(at)
+}
+
+priv fn list_qualifier(s: str, start: u64) -> bool {
+    let .Some(of) = word_before(s, start, "of") else { return false }
+    word_before(s, of, "one").is_some() || word_before(s, of, "any").is_some() ||
+        word_before(s, of, "either").is_some()
+}
+
+priv fn us_conjunction(s: str, at: u64) -> Option<u64> {
+    let end = if folded_at(s, at, "and/or") { at + 6 }
+        else if folded_at(s, at, "or") { at + 2 }
+        else if folded_at(s, at, "and") { at + 3 }
+        else { return .None }
+    if end < s.len() && !is_space(s, end) { return .None }
+    .Some(end)
+}
+
+// A final conjunction can make a short bare list clear even when the
+// singular keyword is used. Keep the lookahead local to this phrase.
+priv fn comma_alternatives(s: str, digits: u64, joined_next_line: bool) -> bool {
+    let .Some(first) = number(s, digits) else { return false }
+    let at = spaces(s, first.end)
+    for _ in 0..32 {
+        if !s.matches_at(at, ",") && !s.matches_at(at, ";") { return false }
+        let from = spaces(s, at + 1)
+        if from == s.len() { return joined_next_line }
+        let .Some(next) = number(s, from) else { return false }
+        at = spaces(s, next.end)
+        let join = if s.matches_at(at, ",") || s.matches_at(at, ";") { spaces(s, at + 1) } else { at }
+        if us_conjunction(s, join) is .Some(end) {
+            let start = spaces(s, end)
+            if start == s.len() || folded_at(s, start, "claim") { return true }
+            return number(s, start) is .Some(last) && bare_continuation(s, last, .Alternative)
+        }
+    }
+    false
+}
+
+priv fn intro_at(s: str, at: u64) -> Option<Intro> {
+    if at > 0 {
+        let prev = s.byte(at - 1)
+        if std.text.is_ascii_alnum(prev) || prev == '_' || prev == '-' { return .None }
+    }
+    if !folded_at(s, at, "claim") { return .None }
+    let plural = folded_at(s, at + 5, "s")
+    let end = at + if plural { 6 } else { 5 }
+    let digits = spaces(s, end)
+    if digits == end && end < s.len() { return .None }
+    if external_before(s, at) || external_after(s, digits) { return .None }
+    .Some(Intro { digits, plural: plural || list_qualifier(s, at) || comma_alternatives(s, digits, false) })
+}
+
+priv fn next_intro(s: str, from: u64) -> Option<Intro> {
+    let at = from
+    while at < s.len() {
+        let found = try s.find_fold_from("claim", at)
+        let .Ok(start) = found else { return .None }
+        if intro_at(s, start) is .Some(intro) { return .Some(intro) }
+        at = start + std.text.scalar_len(s.byte(start))
+    }
+    .None
+}
+
+// Hyphen, nonbreaking hyphen, en/em dash, minus, tildes and full-width forms.
+priv fn symbolic_range(s: str, at: u64) -> Option<u64> {
+    if at >= s.len() { return .None }
+    let scalar = std.text.decode_char(s, at)
+    match scalar.c {
+        0x2d | 0x7e | 0x2010 | 0x2011 | 0x2013 | 0x2014 | 0x2015 | 0x2212 | 0x301c | 0xff0d | 0xff5e => .Some(at + scalar.len),
+        _ => .None,
+    }
+}
+
+// Look through one proposed interval before committing its first item.
+// In "claim 1 and 20–30 mm", neither 20 nor 30 is a separate citation.
+priv fn bare_continuation(s: str, n: Number, part: Part) -> bool {
+    if part == .Alternative && range_operator(s, n.end) is .Some(after) {
+        let next = spaces(s, after)
+        if digit(s, next).is_some() {
+            return number(s, next) is .Some(last) && citation_suffix(s, last, .Endpoint)
+        }
+    }
+    citation_suffix(s, n, part)
+}
+
+// A double quote can also denote inches. Look for an opening quotation
+// around a nearby claim phrase before accepting it as closing punctuation.
+priv fn quoted_claim(s: str, at: u64, opener: str) -> bool {
+    let limit = at - std.num.min(at, 256)
+    let cursor = at
+    while cursor > limit {
+        cursor = s.floor_char_boundary(cursor - 1)
+        if s.matches_at(cursor, opener) {
+            let quoted: view str = s[cursor + opener.len()..at]
+            let .Ok(_) = try quoted.find_fold_from("claim", 0) else { return false }
+            return true
+        }
+    }
+    false
+}
+
+// A separator can also introduce a quantity ("and 12 screws", "to 10 mm").
+// Demand evidence for an unlabelled continuation. Repeating the claim keyword
+// is always explicit, regardless of the prose immediately after the number.
+priv fn citation_suffix(s: str, n: Number, part: Part) -> bool {
+    let at = spaces(s, n.end)
+    if at == s.len() { return true }
+    let c = s.byte(at)
+    if c == ',' || c == '.' || c == ';' || c == ':' || c == ')' || c == ']' { return true }
+    if symbolic_range(s, at) is .Some(after) {
+        let next = spaces(s, after)
+        return next == s.len() || digit(s, next).is_some() || folded_at(s, next, "claim")
+    }
+    if c == 0x22 || c == 0x27 { return quoted_claim(s, at, s[at..at + 1]) }
+    if s.matches_at(at, "”") { return quoted_claim(s, at, "“") }
+    if s.matches_at(at, "’") { return quoted_claim(s, at, "‘") }
+    if c == '(' || c == '[' { return status(s, at).is_some() }
+    if at == n.end || !std.text.is_ascii_alpha(c) { return false }
+    let end = at + 1
+    while end < s.len() && std.text.is_ascii_alpha(s.byte(end)) {
+        if end - at >= 16 { return false }
+        end += 1
+    }
+    let raw: view str = s[at..end]
+    let word = std.text.ascii_lower_str(raw.to_owned())
+    if word == "in" && s.matches_at(end, ".") { return false }
+    if word == "or" {
+        let start = spaces(s, end)
+        for bound in ["more", "less", "fewer"] {
+            if folded_at(s, start, bound) {
+                let finish = start + bound.len()
+                if finish == s.len() || !std.text.is_ascii_alnum(s.byte(finish)) { return false }
+            }
+        }
+    }
+    match word {
+        "and" | "or" | "through" | "to" | "inclusive" | "wherein" | "where" | "in" |
+        "of" | "with" | "for" | "as" | "which" | "that" | "further" | "having" |
+        "comprising" | "including" | "configured" | "using" | "made" | "respectively" |
+        "whereby" | "when" | "being" | "characterized" | "characterised" => true,
+        // An explicit range can lead directly into a qualifying clause.
+        // A bare comma before a number offers much weaker evidence.
+        "additionally" | "each" | "provided" | "arranged" | "adapted" | "formed" |
+        "composed" | "consisting" | "incorporating" | "according" | "such" => part == .Endpoint,
+        _ => false,
+    }
+}
+
+priv fn next_digits(s: str, after: u64, part: Part) -> Option<u64> {
+    let start = spaces(s, after)
+    if intro_at(s, start) is .Some(intro) { return .Some(intro.digits) }
+    if number(s, start) is .Some(n) && !bare_continuation(s, n, part) { return .None }
+    .Some(start)
+}
+
+priv fn after_word(s: str, at: u64, word: str) -> Option<u64> {
+    let end = at + word.len()
+    if !folded_at(s, at, word) || (end < s.len() && spaces(s, end) == end) { return .None }
+    .Some(end)
+}
+
+priv fn range_operator(s: str, end: u64) -> Option<u64> {
+    let at = spaces(s, end)
+    if symbolic_range(s, at) is .Some(next) { return .Some(next) }
+    if at > end {
+        if after_word(s, at, "through") is .Some(to) { return .Some(to) }
+        return after_word(s, at, "to")
+    }
+    .None
+}
+
+priv fn after_range(s: str, end: u64) -> Option<u64> {
+    next_digits(s, range_operator(s, end)?, .Endpoint)
+}
+
+priv fn after_list(s: str, end: u64, plural: bool) -> Option<Slot> {
+    let at = spaces(s, end)
+    if plural && s.matches_at(at, "/") {
+        return .Some(Slot { at: next_digits(s, at + 1, .Alternative)?, part: .Alternative, plural: false })
+    }
+    let comma = at
+    if s.matches_at(at, ",") || s.matches_at(at, ";") { at = spaces(s, at + 1) }
+    if at > end && us_conjunction(s, at) is .Some(next) {
+        // After an explicit conjunction, a bare comma can begin a quantity.
+        // A further conjunction or repeated keyword still continues the list.
+        return .Some(Slot { at: next_digits(s, next, .Alternative)?, part: .Alternative, plural: false })
+    }
+    // A singular US phrase such as "claim 1, 25 mm ..." has no list here.
+    if plural && at > comma {
+        return .Some(Slot { at: next_digits(s, at, .Alternative)?, part: .Alternative, plural })
+    }
+    .None
+}

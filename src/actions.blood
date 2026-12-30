@@ -1,0 +1,21 @@
+namespace uspatentls
+
+priv fn quick_fixes(mut session: Session, ctx: heme.Context, selection: heme.Range, request: heme.CodeActionContext)
+    -> heme.Answer<Vec<heme.CodeAction>> {
+    if !request.allows("quickfix") { return .Value([]) }
+    let doc = ctx.document
+    let .Some(draft) = session.drafts.get_view(doc.uri()) else { return .Value([]) }
+    // A client's diagnostic hints may be stale or from another extension.
+    // Use the latest published warning and only the selected number.
+    let choices = repair_candidates(doc, draft, selection)
+    let actions: Vec<heme.CodeAction> = []
+    for choice in move choices {
+        actions.push(heme.CodeAction {
+            title: move choice.title
+            diagnostics: [move choice.warning]
+            edit: doc.edits(move [move choice.edit])
+            is_preferred: false
+        })
+    }
+    .Value(actions)
+}

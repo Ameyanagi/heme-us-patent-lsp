@@ -1,0 +1,80 @@
+namespace uspatentls
+
+// Recognize a small subset of US listing syntax. Remember only whether a
+// label was present. No legal relationship is inferred.
+@derive(Copy)
+priv struct Status { end: u64, empty: bool }
+
+priv fn withdrawn_amended(label: str) -> bool {
+    if !label.starts_with("withdrawn") { return false }
+    let dash = spaces(label, "withdrawn".len())
+    if !label.matches_at(dash, "-") && !label.matches_at(dash, "–") && !label.matches_at(dash, "—") { return false }
+    let after = spaces(label, dash + std.text.scalar_len(label.byte(dash)))
+    label[after..] == "currently amended" || label[after..] == "previously presented"
+}
+
+priv fn status(s: str, at: u64) -> Option<Status> {
+    let close = if s.matches_at(at, "(") { ')' }
+        else if s.matches_at(at, "[") { ']' }
+        else { return .None }
+    let limit = std.num.min(at + 41, s.len())
+    let end = std.text.find_byte_in(s, at + 1, limit, close)
+    if end == limit { return .None }
+    let raw: view str = s[at + 1..end].trim_view()
+    let label = std.text.ascii_lower_str(raw.to_owned())
+    let empty = match label {
+        "canceled" | "cancelled" | "not entered" | "canceled herewith" | "cancelled herewith" => true,
+        "original" | "currently amended" | "previously presented" | "withdrawn" | "new" => false,
+        _ => if withdrawn_amended(label) { false } else { return .None },
+    }
+    .Some(Status { end: end + 1, empty })
+}
+
+priv fn bare_status(s: str, at: u64) -> bool {
+    for word in ["canceled", "cancelled", "not entered"] {
+        if !folded_at(s, at, word) { continue }
+        let end = at + word.len()
+        return end == s.len() || s.matches_at(end, ".") || s.matches_at(end, ":") || is_space(s, end)
+    }
+    false
+}
+
+priv fn status_number(s: str, start: u64) -> Option<u64> {
+    let digits = if intro_at(s, start) is .Some(intro) { intro.digits } else { start }
+    let at = number(s, digits)?.end
+    if s.matches_at(at, ".") || s.matches_at(at, ":") { at += 1 }
+    .Some(at)
+}
+
+// A whole listing row can combine single numbers and intervals. Check
+// its terminal label before treating any item as a heading or a link.
+priv fn status_row(s: str) -> bool {
+    let at: u64 = 0
+    while true {
+        let .Some(end) = status_number(s, at) else { return false }
+        at = end
+        if range_operator(s, end) is .Some(next) {
+            let .Some(last) = status_number(s, spaces(s, next)) else { return false }
+            at = last
+        }
+        let join = spaces(s, at)
+        let comma = s.matches_at(join, ",") || s.matches_at(join, ";")
+        at = if comma { spaces(s, join + 1) } else { join }
+        if us_conjunction(s, at) is .Some(next) { at = spaces(s, next) }
+        else if !comma { break }
+    }
+    let rest = at
+    if status(s, at) is .Some(tag) {
+        if !tag.empty { return false }
+        rest = spaces(s, tag.end)
+    } else {
+        if !bare_status(s, at) || s.len() - at > 24 { return false }
+        let end = if s.ends_with(".") || s.ends_with(":") { s.len() - 1 } else { s.len() }
+        let label = std.text.ascii_lower_str(s[at..end].trim_end_view().to_owned())
+        return match label {
+            "canceled" | "cancelled" | "not entered" | "canceled herewith" | "cancelled herewith" => true,
+            _ => false,
+        }
+    }
+    rest == s.len() || (rest + 1 == s.len() && (s.matches_at(rest, ".") || s.matches_at(rest, ":")))
+}

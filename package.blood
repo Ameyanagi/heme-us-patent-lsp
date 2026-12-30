@@ -1,0 +1,11 @@
+Package {
+    name: "uspatentls"
+    toolchain: "0.0.26"
+    entry: "uspatentls.main"
+    caps: [.Stdio]
+    deps: [Dep {
+        name: "heme"
+        source: .Git { url: "https://github.com/Ameyanagi/heme-lsp.git", rev: "4b8d98a3406b5c0f436a84c4fa15c7e2d9861f6a", path: "heme" }
+        caps: [.Stdio]
+    }]
+}

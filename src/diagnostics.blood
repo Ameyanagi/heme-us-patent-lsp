@@ -1,0 +1,139 @@
+namespace uspatentls
+
+priv fn digits(id: u64, wide: bool) -> str {
+    if !wide { return "$id" }
+    let out = ""
+    for c in "$id".chars() { out.push_scalar(c + 0xfee0) }
+    out
+}
+
+priv fn label(id: u64) -> str {
+    "Claim $id"
+}
+
+priv fn span(link: Link) -> heme.Range {
+    heme.Range { start: link.first.range.start, end: link.last.range.end }
+}
+
+// For a number written explicitly, select only its digits. For an implied
+// number, show the whole citation range that contains it.
+priv fn mention(link: Link, id: u64) -> Option<heme.Range> {
+    if link.first.id == id && link.last.id == id { return .Some(span(link)) }
+    if link.first.id == id { return .Some(link.first.range) }
+    if link.last.id == id { return .Some(link.last.range) }
+    if link.first.id < id && id < link.last.id { return .Some(span(link)) }
+    .None
+}
+
+priv fn issue(range: heme.Range, code: str, move message: str, severity: heme.Severity) -> heme.Diagnostic {
+    heme.Diagnostic {
+        range, severity, message
+        source: .Some("heme-us-patent")
+        code: .Some(code.clone())
+    }
+}
+
+// Work depends on the number of headings, even when a range covers a
+// million numbers. Its first gap follows the contiguous run at its start.
+priv fn run_ends(draft: Draft) -> Map<u64, u64> {
+    let ids = draft.first_claim.keys()
+    ids.sort()
+    let result = Map.new<u64, u64>()
+    let through: u64 = 0
+    let i = ids.len()
+    while i > 0 {
+        i -= 1
+        let id = ids[i]
+        if i + 1 == ids.len() || ids[i + 1] != id + 1 { through = id }
+        result.insert(id, through)
+    }
+    result
+}
+
+priv const WARNING_LIMIT: u64 = 100
+
+priv struct Report {
+    warnings: Vec<heme.Diagnostic> = []
+    // A warning can cover an entire interval while naming only one missing
+    // claim. Keep its numeric identity independent of the displayed message.
+    missing: Vec<Mark> = []
+}
+
+priv fn missing_text(id: u64, owner: Option<u64>) -> str {
+    let name = label(id)
+    if owner is .Some(source) {
+        let from = label(source)
+        return "$from refers to $name, which has no heading in this draft."
+    }
+    "$name has no heading in this draft."
+}
+
+priv fn missing_warning(mark: Mark, owner: Option<u64>) -> heme.Diagnostic {
+    issue(mark.range, "missing-claim", missing_text(mark.id, owner), .Warning)
+}
+
+priv fn check_link(draft: Draft, ends: Map<u64, u64>, link: Link, mut report: Report) {
+    if link.first.id > link.last.id {
+        let message = "The first claim number in this range exceeds the last."
+        report.warnings.push(issue(span(link), "reversed-range", move message, .Warning))
+        return
+    }
+    let through = ends.lookup(link.first.id) ?? (link.first.id - 1)
+    if through < link.last.id {
+        let missing = through + 1
+        let owner: Option<u64> = if draft.ambiguous.contains(link.owner) { .None } else { .Some(link.owner) }
+        let mark = Mark { id: missing, range: mention(link, missing) ?? span(link) }
+        if report.warnings.len() < WARNING_LIMIT { report.missing.push(mark) }
+        report.warnings.push(missing_warning(mark, owner))
+        return
+    }
+    if mention(link, link.owner) is .Some(range) {
+        let name = label(link.owner)
+        let message = "$name refers to itself."
+        report.warnings.push(issue(range, "self-reference", move message, .Warning))
+        return
+    }
+    if link.repeated is .Some(mark) {
+        let name = label(mark.id)
+        let message = "$name appears twice in this list."
+        report.warnings.push(issue(mark.range, "repeated-reference", move message, .Warning))
+    }
+}
+
+priv fn diagnostics_for(draft: Draft, uri: str) -> Report from {} {
+    let report = Report {}
+    if draft.limited {
+        let origin = heme.Position { line: 0, character: 0 }
+        let message = "Analysis paused above 4096 headings or 16384 references."
+        report.warnings.push(issue(heme.Range { start: origin, end: origin }, "draft-limit", move message, .Information))
+        return report
+    }
+    for claim in draft.claims {
+        let mark = claim.heading
+        let .Some(i) = draft.first_claim.lookup(mark.id) else { continue }
+        let first = draft.claims[i].heading
+        if first == mark { continue }
+        let name = label(mark.id)
+        let line = first.range.start.line + 1
+        let message = "$name already has a heading on line $line."
+        let warning = issue(mark.range, "duplicate-claim", move message, .Warning)
+        warning.related_information.push(heme.RelatedInformation {
+            location: heme.Location { uri: uri.clone(), range: first.range }
+            message: "First heading"
+        })
+        report.warnings.push(move warning)
+        if report.warnings.len() > WARNING_LIMIT { break }
+    }
+    let ends = run_ends(draft)
+    for link in draft.links {
+        if report.warnings.len() > WARNING_LIMIT { break }
+        check_link(draft, ends, link, mut report)
+    }
+    if report.warnings.len() > WARNING_LIMIT {
+        let range = report.warnings[WARNING_LIMIT].range
+        report.warnings.truncate(WARNING_LIMIT)
+        let message = "Only the first 100 warnings are shown."
+        report.warnings.push(issue(range, "warning-limit", move message, .Information))
+    }
+    report
+}

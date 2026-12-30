@@ -1,0 +1,69 @@
+{
+  "name": "heme-us-patent",
+  "displayName": "Heme US Patent",
+  "description": "Navigate and check claim references in local US patent claim drafts.",
+  "version": "0.1.0",
+  "publisher": "ameyanagi",
+  "private": true,
+  "license": "(MIT OR Apache-2.0)",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Ameyanagi/heme-us-patent-lsp.git"
+  },
+  "files": [
+    "LICENSE.txt",
+    "extension.cjs",
+    "language-configuration.json",
+    "bin/heme-us-patent-lsp",
+    "package.nls.json",
+    "package.nls.ja.json",
+    "examples/dew.uspat",
+    "node_modules/**"
+  ],
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "main": "./extension.cjs",
+  "activationEvents": [
+    "onLanguage:heme-patent-us",
+    "onCommand:heme-us-patent.openExample"
+  ],
+  "capabilities": {
+    "virtualWorkspaces": false,
+    "untrustedWorkspaces": {
+      "supported": true
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "heme-us-patent.openExample",
+        "category": "Heme US Patent",
+        "title": "%command.openExample%"
+      }
+    ],
+    "configurationDefaults": {
+      "[heme-patent-us]": {
+        "editor.wordWrap": "on"
+      }
+    },
+    "languages": [
+      {
+        "id": "heme-patent-us",
+        "aliases": [
+          "US Patent Claims"
+        ],
+        "extensions": [
+          ".uspat"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ]
+  },
+  "dependencies": {
+    "vscode-languageclient": "12.0.0"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "4.1.1"
+  }
+}

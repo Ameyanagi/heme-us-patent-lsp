@@ -1,0 +1,91 @@
+namespace uspatentls
+
+// The number after a keyword starts a new group. The next two kinds
+// continue that group, preserving duplicates and compact interval endpoints.
+@derive(Copy, Eq)
+priv enum Part { First, Alternative, Endpoint }
+
+@derive(Copy)
+priv struct Slot { at: u64, part: Part, plural: bool }
+
+priv fn first_slot(s: str, at: u64) -> Option<Slot> {
+    let intro = next_intro(s, at)?
+    .Some(Slot { at: intro.digits, part: .First, plural: intro.plural })
+}
+
+priv fn following_slot(s: str, slot: Slot, end: u64) -> Option<Slot> {
+    if slot.part != .Endpoint && after_range(s, end) is .Some(next) {
+        return .Some(Slot { at: next, part: .Endpoint, plural: slot.plural })
+    }
+    if after_list(s, end, slot.plural) is .Some(next) { return .Some(next) }
+    first_slot(s, end)
+}
+
+// Carry a citation across a physical line ending only when its introducer
+// or operator was left waiting for a number. Named headings and numbered
+// headings with a body win even after an unfinished reference.
+priv fn wrapped_slot(s: str, start: u64, pending: Option<Slot>) -> Option<Slot> {
+    let slot = pending?
+    if heading(s, start) is .Some(h) &&
+        (digit(s, start).is_none() || spaces(s, h.body) < s.len()) { return .None }
+    let from = start
+    let plural = slot.plural
+    if slot.part == .Alternative && plural && us_conjunction(s, start) is .Some(end) {
+        from = spaces(s, end)
+        plural = false
+    }
+    let named = intro_at(s, from)
+    let at = if named is .Some(intro) { intro.digits } else { from }
+    let n = number(s, at)?
+    if slot.part != .First && named.is_none() && !bare_continuation(s, n, slot.part) { return .None }
+    .Some(Slot { at, part: slot.part, plural })
+}
+
+// A singular comma list can be established by a final "or N" directly
+// after a physical wrap. Consult just that line and validate N as usual.
+priv fn joins_next(doc: heme.Document, line: u64, s: str) -> bool {
+    let end = trimmed_end(s)
+    if end == 0 || (s.byte(end - 1) != ',' && s.byte(end - 1) != ';') { return false }
+    let .Some(next) = doc.line(line + 1) else { return false }
+    let start = spaces(next, 0)
+    if us_conjunction(next, start).is_none() { return false }
+    let pending = Slot { at: end, part: .Alternative, plural: true }
+    wrapped_slot(next[..comment_start(next)], start, .Some(pending)).is_some()
+}
+
+priv fn continued_list(s: str, slot: Slot, joined: bool) -> Slot {
+    if joined && slot.part == .First && !slot.plural && comma_alternatives(s, slot.at, true) {
+        return Slot { at: slot.at, part: .First, plural: true }
+    }
+    slot
+}
+
+// The exact same progression drives suggestions at an incomplete number.
+priv fn trailing_slot(prefix: str, initial: Option<Slot>, joined: bool) -> Option<Slot> {
+    let step = initial
+    while step is .Some(current) {
+        let slot = continued_list(prefix, current, joined)
+        if slot.at == prefix.len() { return .Some(slot) }
+        step = if number(prefix, slot.at) is .Some(n) {
+            following_slot(prefix, slot, n.end)
+        } else { first_slot(prefix, slot.at) }
+    }
+    .None
+}
+
+// Distinguish an independent claim from a body with unparsed, foreign or
+// partially deleted references. Counting stops at two since repairs require
+// at most one explicit claim word. Headings and comments are outside s[body..].
+priv fn reference_words(s: str, body: u64, seen: u64) -> u64 {
+    let count = seen
+    let at = body
+    while at < s.len() && count < 2 {
+        let found = try s.find_fold_from("claim", at)
+        let .Ok(start) = found else { break }
+        at = start + if folded_at(s, start + 5, "s") { 6 } else { 5 }
+        if start > body && std.text.is_ascii_alpha(s.byte(start - 1)) { continue }
+        if at < s.len() && std.text.is_ascii_alpha(s.byte(at)) { continue }
+        count += 1
+    }
+    count
+}

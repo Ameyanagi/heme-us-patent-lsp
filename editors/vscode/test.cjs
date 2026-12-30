@@ -1,0 +1,480 @@
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const vscode = require('vscode')
+const manifest = require('./package.json')
+
+const run = (name, ...args) => vscode.commands.executeCommand(`vscode.execute${name}Provider`, ...args)
+const diagnostics = doc => vscode.languages.getDiagnostics(doc.uri)
+const codeOf = warning => warning.code?.value ?? warning.code
+
+async function waitFor(check, message) {
+  for (let attempt = 0; attempt < 150; attempt++) {
+    if (await check()) return
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  assert.fail(message)
+}
+
+const sample = {
+  ext: 'uspat', id: 'heme-patent-us', name: 'Claim 1', preview: 'sloped plate',
+  command: 'heme-us-patent.openExample', title: 'Open Example',
+  first: 'of claim 1', missing: '9', range: '1–3', repair: '2', second: 'Claim 2', last: '5'
+}
+
+async function fixes(doc, selection, kind = 'quickfix') {
+  const actions = await run('CodeAction', doc.uri, selection, kind)
+  return (actions ?? []).filter(action => action.title.startsWith('Change reference to Claim '))
+}
+
+// VS Code cancels pending actions when its provider registry changes during
+// startup. A late cancellation can turn three returned actions into [].
+// Repeat only a positive lookup, once, on the very same document version.
+// https://github.com/microsoft/vscode/blob/5333c1dd678257d8b3d71cbd683e0923ad2d3d0d/src/vs/editor/contrib/codeAction/browser/codeAction.ts#L143-L148
+async function offeredFixes(doc, selection) {
+  const version = doc.version
+  try {
+    const actions = await fixes(doc, selection)
+    if (actions.length) return actions
+  } catch (error) {
+    if (error?.name !== 'Canceled') throw error
+  }
+  assert.ok(!doc.isClosed && doc.version === version && doc.languageId === sample.id)
+  return fixes(doc, selection)
+}
+
+async function exerciseQuickFix(doc, warning, outline) {
+  const before = doc.getText()
+  const dirty = doc.isDirty
+  const { range } = warning
+  const numbers = ['1', '2', '3']
+  // executeCodeActionProvider omits linked diagnostics. The Blood client
+  // separately verifies the complete diagnostic and document version.
+  assert.deepEqual(await fixes(doc, range, 'refactor'), [])
+  assert.deepEqual(await fixes(doc, outline[4].range), [])
+  let selected
+  for (const selection of [range, new vscode.Range(range.start, range.start), new vscode.Range(range.end, range.end)]) {
+    const actions = await offeredFixes(doc, selection)
+    assert.equal(actions.length, 3,
+      `Expected 3 choices for ${sample.id} at ${selection.start.character}–${selection.end.character}`)
+    for (const [i, action] of actions.entries()) {
+      assert.equal(action.kind?.value, 'quickfix')
+      assert.ok(!action.isPreferred && !action.disabled && !action.command)
+      assert.equal(action.edit.size, 1)
+      const edits = action.edit.get(doc.uri)
+      assert.equal(edits.length, 1)
+      assert.ok(edits[0].range.isEqual(range))
+      assert.equal(edits[0].newText, numbers[i])
+      if (edits[0].newText === sample.repair) {
+        assert.ok(action.title.includes(sample.second))
+        assert.ok(action.title.includes('The dew collector'))
+        selected = action
+      }
+    }
+    assert.equal(doc.getText(), before)
+  }
+  assert.ok(selected)
+  const fixed = before.slice(0, doc.offsetAt(range.start)) + sample.repair + before.slice(doc.offsetAt(range.end))
+  assert.ok(await vscode.workspace.applyEdit(selected.edit))
+  assert.equal(doc.getText(), fixed)
+  await waitFor(() => diagnostics(doc).length === 0, 'The selected fix should clear the warning')
+  assert.deepEqual(await fixes(doc, range), [])
+  const target = outline[1].selectionRange
+  const definitions = await run('Definition', doc.uri, range.start)
+  assert.equal(definitions.length, 1)
+  assert.ok(definitions[0].range.isEqual(target) && definitions[0].uri.toString() === doc.uri.toString())
+  const uses = await run('Reference', doc.uri, target.start)
+  assert.ok(uses.some(loc => loc.range.isEqual(range) && loc.uri.toString() === doc.uri.toString()))
+  assert.ok(uses.some(loc => doc.getText(loc.range) === sample.range))
+  await vscode.commands.executeCommand('undo')
+  assert.equal(doc.getText(), before)
+  assert.equal(doc.isDirty, dirty)
+  await waitFor(() => diagnostics(doc).length === 1 && diagnostics(doc)[0].range.isEqual(range) &&
+    diagnostics(doc)[0].message === warning.message, 'One Undo should restore the exact warning')
+  assert.equal(codeOf(diagnostics(doc)[0]), 'missing-claim')
+}
+
+async function exercise(doc) {
+  const editor = await vscode.window.showTextDocument(doc, { preview: false })
+  const uri = doc.uri
+  const edit = async (range, text) => assert.ok(await editor.edit(builder => builder.replace(range, text)))
+  const warning = diagnostics(doc)[0]
+  assert.equal(warning.source, 'heme-us-patent')
+  assert.equal(warning.severity, vscode.DiagnosticSeverity.Warning)
+  assert.equal(codeOf(warning), 'missing-claim')
+  assert.ok(warning.message.includes('Claim 5 refers to Claim 9'))
+  assert.equal(doc.getText(warning.range), sample.missing)
+  assert.ok(doc.lineAt(warning.range.start.line).text.slice(0, warning.range.start.character).includes('💧'))
+  const missing = await run('Hover', uri, warning.range.start)
+  assert.equal(missing?.length ?? 0, 0, 'The missing link warning should appear just once')
+
+  const outline = await run('DocumentSymbol', uri)
+  assert.equal(outline.length, 5)
+  assert.equal(outline[0].name, sample.name)
+  assert.ok(outline[0].detail.includes(sample.preview))
+  assert.ok(outline[0].range.end.line > outline[0].range.start.line)
+  assert.equal(doc.getText(outline[4].selectionRange), sample.last)
+  await exerciseQuickFix(doc, warning, outline)
+  const start = doc.getText().indexOf(sample.first)
+  assert.ok(start >= 0)
+  const numberAt = sample.first.search(/[1１]/)
+  const point = doc.positionAt(start + numberAt)
+  // At an adjacent-word boundary VS Code can return the word to the left.
+  const word = doc.getWordRangeAtPosition(point.translate(0, 1))
+  assert.equal(word && doc.getText(word), sample.first[numberAt], sample.id)
+  for (const caret of [point, point.translate(0, 1)]) {
+    const hovers = await run('Hover', uri, caret)
+    assert.ok(hovers.some(h => h.contents.some(item => item.value.replaceAll('&nbsp;', ' ').includes(sample.preview))))
+    const definitions = await run('Definition', uri, caret)
+    assert.equal(definitions.length, 1)
+    assert.equal(definitions[0].uri.toString(), uri.toString())
+    assert.ok(definitions[0].range.isEqual(outline[0].selectionRange))
+  }
+  const heading = outline[1].selectionRange
+  for (const caret of [heading.start, heading.end]) {
+    const references = await run('Reference', uri, caret)
+    assert.ok(references.some(loc => doc.getText(loc.range) === sample.range))
+    assert.ok(references.every(loc => loc.uri.toString() === uri.toString()))
+  }
+
+  await edit(warning.range, '')
+  await waitFor(() => !diagnostics(doc).length, 'A blank number should clear the missing link')
+  const suggestions = await run('CompletionItem', uri, warning.range.start)
+  const item = suggestions.items.find(i => i.label === sample.second)
+  assert.ok(item, `Expected a completion for ${sample.second}`)
+  const replace = item.range?.replacing ?? item.range
+  assert.ok(replace.start.isEqual(warning.range.start) && replace.isEmpty)
+  assert.equal(item.insertText, sample.repair)
+  await edit(replace, item.insertText)
+  assert.ok((await run('Definition', uri, warning.range.start))[0].range.isEqual(outline[1].selectionRange))
+
+  await edit(outline[4].selectionRange, sample.repair)
+  await waitFor(() => diagnostics(doc).some(d => codeOf(d) === 'duplicate-claim'), 'Expected a duplicate heading warning')
+  const duplicate = diagnostics(doc).find(d => codeOf(d) === 'duplicate-claim')
+  assert.deepEqual(await fixes(doc, duplicate.range), [])
+  assert.equal(duplicate.relatedInformation?.length, 1)
+  const original = duplicate.relatedInformation[0]
+  assert.equal(original.location.uri.toString(), uri.toString())
+  assert.ok(original.location.range.isEqual(outline[1].selectionRange))
+  assert.equal(original.message, 'First heading')
+  assert.equal((await run('Definition', uri, warning.range.start)).length, 2)
+  await edit(outline[4].selectionRange, sample.last)
+  await waitFor(() => diagnostics(doc).length === 0, 'Expected a repaired draft to be quiet')
+  await exerciseWrappedLinks(doc, edit)
+  await exerciseRangeRepair(doc, edit)
+  await exerciseDigitWidths(doc, edit)
+  await exerciseNumberedSteps(doc, edit)
+  await vscode.commands.executeCommand('workbench.action.files.revert')
+  await waitFor(() => diagnostics(doc).length === 1 && doc.getText(diagnostics(doc)[0].range) === sample.missing,
+    'Reverting the draft should restore its original warning')
+}
+
+async function exerciseNumberedSteps(doc, edit) {
+  const selection = new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length))
+  await edit(selection, [
+    'What I claim is:',
+    '1. A method comprising the steps of',
+    '    1. receiving a signal',
+    'from an antenna;',
+    '    2. filtering the signal.',
+    '2. The method of claim 1 and 20–30 mm spacing. The device of claim',
+    'Claim 3.',
+    '   A base.',
+    '4. The assembly of claim 1, 2, or 3.',
+    'Claim 5 (canceled):',
+    'Claim 6'
+  ].join('\n'))
+  await waitFor(() => diagnostics(doc).length === 0, 'An incomplete heading and method steps should be quiet')
+  const symbols = await run('DocumentSymbol', doc.uri)
+  assert.deepEqual(symbols.map(s => s.name), ['Claim 1', 'Claim 2', 'Claim 3', 'Claim 4'])
+  assert.equal(symbols[0].range.end.line, 4)
+  assert.equal(symbols[2].detail, 'A base.')
+  const targets = await run('Definition', doc.uri, new vscode.Position(2, 4))
+  assert.equal(targets?.length ?? 0, 0)
+  const middle = new vscode.Position(8, doc.lineAt(8).text.indexOf('2,'))
+  const items = await run('CompletionItem', doc.uri, middle)
+  const item = items.items.find(i => i.label === 'Claim 2')
+  assert.ok(item)
+  assert.equal(doc.getText(item.range?.replacing ?? item.range), '2')
+  const defs = await run('Definition', doc.uri, middle)
+  assert.ok(defs[0].range.isEqual(symbols[1].selectionRange))
+}
+
+async function exerciseRangeRepair(doc, edit) {
+  const source = [
+    'Background', '1. An illustration of claim 88.', 'What is claimed:',
+    'Claim 1 (withdrawn – currently amended): A lamp.', '2. A mount.', '3. A lens.',
+    '5. - 6. (canceled)', '10. A lamp of claims 1 to 9 additionally comprising a lens.'
+  ]
+  await edit(new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), source.join('\n'))
+  const prefix = '1 to '
+  await waitFor(() => diagnostics(doc).length === 1 && doc.getText(diagnostics(doc)[0].range) === prefix + sample.missing,
+    'Expected the full interval for the first missing interior number')
+  const interval = diagnostics(doc)[0].range
+  assert.deepEqual(await fixes(doc, interval), [])
+  const endpoint = interval.end.translate(0, -1)
+  const outline = await run('DocumentSymbol', doc.uri)
+  assert.equal(outline.length, 4)
+  assert.equal(outline[0].name, sample.name)
+  assert.equal(outline[0].detail, 'A lamp.')
+  const suggestions = await run('CompletionItem', doc.uri, endpoint)
+  const repair = '3'
+  const item = suggestions.items.find(i => i.insertText === repair)
+  assert.ok(item)
+  const replace = item.range?.replacing ?? item.range
+  assert.equal(doc.getText(replace), sample.missing)
+  await edit(replace, item.insertText)
+  await waitFor(() => diagnostics(doc).length === 0, 'Expected the corrected interval to be quiet')
+  assert.equal(doc.getText(interval), prefix + repair)
+  const previews = await run('Hover', doc.uri, interval.end)
+  const lens = 'A lens.'
+  assert.ok(previews.some(h => h.contents.some(item => item.value.replaceAll('&nbsp;', ' ').includes(lens))))
+  const defs = await run('Definition', doc.uri, interval.end)
+  assert.equal(defs.length, 1)
+  assert.ok(defs[0].range.isEqual(outline[2].selectionRange))
+  const middle = await run('Reference', doc.uri, outline[1].selectionRange.start)
+  assert.ok(middle.some(loc => loc.range.isEqual(interval)))
+  const last = await run('Reference', doc.uri, outline[2].selectionRange.start)
+  assert.ok(last.some(loc => loc.range.isEqual(replace)))
+}
+
+async function exerciseDigitWidths(doc, edit) {
+  const selection = new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length))
+  await edit(selection, '１２３. A filter.\n124. A “測定 💧” label for the filter of claim 1２.')
+  await waitFor(() => diagnostics(doc).length === 1 && doc.getText(diagnostics(doc)[0].range) === '1２',
+    'Expected the complete mixed-width citation')
+  const range = diagnostics(doc)[0].range
+  assert.deepEqual(await fixes(doc, range), [])
+  const list = await run('CompletionItem', doc.uri, range.end)
+  const item = list.items.find(i => i.label === 'Claim 123')
+  assert.equal(item?.insertText, '1２３')
+  assert.ok((item.range?.replacing ?? item.range).isEqual(range))
+  await edit(range, '９')
+  await waitFor(() => diagnostics(doc).length === 1 && doc.getText(diagnostics(doc)[0].range) === '９',
+    'Expected a single full-width citation')
+  const [choice] = await offeredFixes(doc, diagnostics(doc)[0].range)
+  assert.ok(choice && !choice.isPreferred)
+  assert.equal(choice.edit.get(doc.uri)[0].newText, '１２３')
+  assert.ok(await vscode.workspace.applyEdit(choice.edit))
+  await waitFor(() => !diagnostics(doc).length, 'Full-width replacement should resolve')
+  assert.ok(doc.getText().endsWith('claim １２３.'))
+}
+
+async function exerciseWrappedLinks(doc, edit) {
+  const text = [
+    'Listing of Claims:', 'Claim 1 (original): A lamp.', '2. A kit of claim 1, and 12 screws.',
+    '3. A lamp according to claim', '   1.', '4. The lamp of claims 1 or', '   2.',
+    'Claims 5–7 (canceled)', '8. A #8 screw according to claim 99.',
+    'ABSTRACT OF THE DISCLOSURE', '1. Compare claim 13.'
+  ]
+  const selection = new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length))
+  await edit(selection, text.join('\n'))
+  await waitFor(() => diagnostics(doc).length === 1 && doc.getText(diagnostics(doc)[0].range) === sample.missing.repeat(2),
+    'Expected only the two-digit broken citation')
+  assert.equal(codeOf(diagnostics(doc)[0]), 'missing-claim')
+  const symbols = await run('DocumentSymbol', doc.uri)
+  assert.equal(symbols.length, 5)
+  const wrapped = new vscode.Position(6, 4)
+  const definitions = await run('Definition', doc.uri, wrapped)
+  assert.equal(definitions.length, 1)
+  assert.ok(definitions[0].range.isEqual(symbols[1].selectionRange))
+  const choices = await run('CompletionItem', doc.uri, wrapped)
+  assert.ok(choices.items.some(i => i.label === sample.second && i.insertText === sample.repair))
+}
+
+function serverPids(extension) {
+  const app = fs.realpathSync(extension.extensionPath)
+  assert.equal(app, fs.realpathSync(process.env.US_PATENT_TEST_EXTENSION))
+  const binary = path.join(app, 'bin', 'heme-us-patent-lsp')
+  // Inspect only this Linux test host's own children. No workspace command,
+  // PATH lookup or mock client can pass in place of the bundled executable.
+  const children = fs.readFileSync(`/proc/${process.pid}/task/${process.pid}/children`, 'utf8').trim().split(/\s+/)
+  return children.filter(pid => {
+    try {
+      return fs.readlinkSync(`/proc/${pid}/exe`) === binary &&
+        fs.readlinkSync(`/proc/${pid}/cwd`) === path.dirname(binary)
+    } catch { return false }
+  }).map(Number)
+}
+
+function checkServer(extension) {
+  const pids = serverPids(extension)
+  assert.equal(pids.length, 1, 'Expected one child with the extension-local executable and working directory')
+  return pids[0]
+}
+
+async function restartServer(extension, doc) {
+  // Only the disposable profile's verified direct child can be stopped here.
+  const original = checkServer(extension)
+  const range = diagnostics(doc)[0].range
+  process.kill(original, 'SIGTERM')
+  await waitFor(() => {
+    const pids = serverPids(extension)
+    return pids.length === 1 && pids[0] !== original
+  }, 'The language client should replace its stopped child exactly once')
+  // A new PID alone cannot confirm initialization, provider registration
+  // or synchronization of drafts that were open before the restart.
+  await waitFor(async () => (await offeredFixes(doc, range)).length > 0,
+    'The replacement server should offer Quick Fixes on the original open draft')
+}
+
+function checkDefaults(doc) {
+  const editor = vscode.workspace.getConfiguration('editor', doc)
+  const wrap = doc.languageId === 'plaintext' ? 'off' : 'on'
+  assert.equal(editor.get('wordWrap'), wrap, doc.languageId)
+  if (wrap === 'on') assert.equal(editor.inspect('wordWrap').defaultLanguageValue, 'on')
+  assert.equal(editor.get('unicodeHighlight.nonBasicASCII'), 'inUntrustedWorkspace')
+  // VS Code has its own relaxed defaults for plain text.
+  if (doc.languageId !== 'plaintext') {
+    assert.equal(editor.get('unicodeHighlight.invisibleCharacters'), true)
+    assert.equal(editor.get('unicodeHighlight.ambiguousCharacters'), true)
+  }
+  const allowed = editor.get('unicodeHighlight.allowedCharacters')
+  assert.equal(allowed['\u3000'], undefined)
+  for (const char of ['\u202e', '\u2066', '\u200b']) assert.notEqual(allowed[char], true)
+}
+
+function checkCommands(extension) {
+  const { activationEvents, contributes } = extension.packageJSON
+  assert.deepEqual(contributes.languages.map(l => l.id), [sample.id])
+  assert.deepEqual(contributes.languages[0].extensions, ['.uspat'])
+  assert.deepEqual(contributes.commands.map(c => c.command), [sample.command])
+  const events = [`onLanguage:${sample.id}`, `onCommand:${sample.command}`]
+  assert.deepEqual([...activationEvents].sort(), events.sort())
+  const japanese = JSON.parse(fs.readFileSync(path.join(extension.extensionPath, 'package.nls.ja.json'), 'utf8'))
+  const item = contributes.commands.find(item => item.command === sample.command)
+  assert.equal(item.category, 'Heme US Patent')
+  assert.equal(item.title.original ?? item.title, sample.title)
+  const title = manifest.contributes.commands.find(c => c.command === sample.command).title
+  assert.match(japanese[title.slice(1, -1)], /開く/)
+}
+
+async function switchModes(doc) {
+  const original = doc.getText()
+  doc = await vscode.languages.setTextDocumentLanguage(doc, sample.id)
+  const editor = await vscode.window.showTextDocument(doc, { preview: false })
+  assert.equal(doc.languageId, sample.id)
+  await waitFor(() => diagnostics(doc).length === 1 && doc.getText(diagnostics(doc)[0].range) === sample.missing,
+    'Switching languages should replace the original diagnostics')
+  const symbols = await run('DocumentSymbol', doc.uri)
+  assert.deepEqual(symbols?.map(s => s.name), [sample.name, sample.second], `Missing Outline after switching ${doc.uri}`)
+  checkDefaults(doc)
+  // An ordinary edit and undo must each update the Outline exactly once.
+  const end = doc.lineAt(symbols[0].selectionRange.start.line).range.end
+  const suffix = ' Added text.'
+  assert.ok(await editor.edit(builder => builder.insert(end, suffix)))
+  const changed = await run('DocumentSymbol', doc.uri)
+  assert.equal(changed.length, 2)
+  assert.equal(changed[0].detail, symbols[0].detail + suffix)
+  await vscode.commands.executeCommand('undo')
+  assert.equal(doc.getText(), original)
+  const restored = await run('DocumentSymbol', doc.uri)
+  assert.equal(restored.length, 2)
+  assert.equal(restored[0].detail, symbols[0].detail)
+  doc = await vscode.languages.setTextDocumentLanguage(doc, 'plaintext')
+  await waitFor(() => diagnostics(doc).length === 0, 'Switching to plain text should clear diagnostics')
+  assert.equal((await run('DocumentSymbol', doc.uri))?.length ?? 0, 0)
+  assert.equal(doc.getText(), original)
+  checkDefaults(doc)
+}
+
+async function checkScheme() {
+  const scheme = 'heme-us-patent-test'
+  const provider = vscode.workspace.registerTextDocumentContentProvider(scheme, {
+    provideTextDocumentContent: () => '1. A lamp.\n2. A lamp of claim 9.'
+  })
+  try {
+    const doc = await vscode.workspace.openTextDocument(vscode.Uri.parse(`${scheme}:/lamp.uspat`))
+    assert.equal(doc.languageId, 'heme-patent-us')
+    await vscode.window.showTextDocument(doc)
+    assert.equal((await run('DocumentSymbol', doc.uri))?.length ?? 0, 0)
+    assert.equal(diagnostics(doc).length, 0)
+  } finally {
+    provider.dispose()
+  }
+}
+
+async function openExamples(extension, folder) {
+  const uris = new Set()
+  for (let copy = 0; copy < 2; copy++) {
+    const original = fs.readFileSync(path.join(folder, `dew.${sample.ext}`), 'utf8')
+    await vscode.commands.executeCommand(sample.command)
+    const editor = vscode.window.activeTextEditor
+    const doc = editor.document
+    assert.ok(extension.isActive && doc.isUntitled && doc.isDirty)
+    assert.equal(doc.languageId, sample.id)
+    assert.equal(doc.getText(), original)
+    assert.equal(uris.has(doc.uri.toString()), false, 'Every command opens a fresh copy')
+    uris.add(doc.uri.toString())
+    checkDefaults(doc)
+    await waitFor(() => diagnostics(doc).length === 1, 'Expected an unsaved sample warning')
+    const outline = await run('DocumentSymbol', doc.uri)
+    assert.equal(outline.length, 5)
+    const warning = diagnostics(doc)[0]
+    assert.equal(doc.getText(warning.range), sample.missing)
+    await exerciseQuickFix(doc, warning, outline)
+  }
+}
+
+exports.run = async () => {
+  const folder = process.env.US_PATENT_TEST_SAMPLES
+  assert.equal(vscode.workspace.workspaceFolders?.[0].uri.fsPath, folder)
+  assert.equal(vscode.workspace.isTrusted, false, 'Expected a workspace in Restricted Mode')
+  const extension = vscode.extensions.getExtension(`${manifest.publisher}.${manifest.name}`)
+  assert.ok(extension)
+  assert.equal(extension.packageJSON.capabilities?.untrustedWorkspaces?.supported, true)
+  assert.equal(extension.packageJSON.capabilities?.virtualWorkspaces, false)
+  const other = await vscode.workspace.openTextDocument(path.join(folder, 'other.txt'))
+  await vscode.window.showTextDocument(other)
+  const scratch = await vscode.workspace.openTextDocument({ language: 'plaintext', content: other.getText() })
+  await vscode.window.showTextDocument(scratch, { preview: false })
+  assert.equal(other.languageId, 'plaintext')
+  checkDefaults(other)
+  assert.equal((await run('DocumentSymbol', other.uri))?.length ?? 0, 0)
+  assert.equal(diagnostics(other).length, 0)
+  assert.equal(extension.isActive, false, 'Plain text must not start the extension')
+
+  // Exercise each activation event first in one of the isolated profiles.
+  const foreign = await vscode.workspace.openTextDocument(path.join(folder, 'other.jppat'))
+  await vscode.window.showTextDocument(foreign, { preview: false })
+  assert.equal(foreign.languageId, 'plaintext')
+  assert.equal((await run('DocumentSymbol', foreign.uri))?.length ?? 0, 0)
+  assert.equal(diagnostics(foreign).length, 0)
+  assert.equal(extension.isActive, false, 'A .jppat file must not start the US extension')
+  if (process.env.US_PATENT_TEST_START === 'command') {
+    await openExamples(extension, folder)
+    checkCommands(extension)
+    checkServer(extension)
+    assert.equal(vscode.workspace.isTrusted, false)
+    console.log('Heme US Patent passed cold commands, unsaved examples, scoped defaults, Quick Fixes and undo')
+    return
+  }
+  const file = path.join(folder, `dew.${sample.ext}`)
+  const doc = await vscode.workspace.openTextDocument(file)
+  assert.equal(doc.languageId, sample.id)
+  await vscode.window.showTextDocument(doc, { preview: false })
+  await waitFor(() => extension.isActive, `Opening .${sample.ext} must activate the extension`)
+  await waitFor(() => diagnostics(doc).length === 1, `Expected a warning in .${sample.ext}`)
+  checkServer(extension)
+  await switchModes(other)
+  await restartServer(extension, doc)
+  await switchModes(scratch)
+  checkServer(extension)
+  await checkScheme()
+  checkCommands(extension)
+  // Even a mismatched language sent by a client cannot activate analysis
+  // for this conflicting filename. The fixture contains valid US claim text.
+  const mismatched = await vscode.languages.setTextDocumentLanguage(foreign, sample.id)
+  await vscode.window.showTextDocument(mismatched)
+  assert.equal((await run('DocumentSymbol', mismatched.uri))?.length ?? 0, 0)
+  assert.equal(diagnostics(mismatched).length, 0)
+  const number = mismatched.positionAt(mismatched.getText().indexOf('9'))
+  assert.deepEqual(await fixes(mismatched, new vscode.Range(number, number.translate(0, 1))), [])
+  assert.equal((await run('Definition', mismatched.uri, new vscode.Position(0, 0)))?.length ?? 0, 0)
+  assert.equal((await run('Reference', mismatched.uri, new vscode.Position(0, 0)))?.length ?? 0, 0)
+  await vscode.languages.setTextDocumentLanguage(mismatched, 'plaintext')
+  checkDefaults(doc)
+  await exercise(doc)
+  assert.equal(vscode.workspace.isTrusted, false)
+  console.log('Heme US Patent passed Restricted Mode, server restart, language switching, navigation, completion, edits and Quick Fixes')
+}

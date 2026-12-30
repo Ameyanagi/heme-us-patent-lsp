@@ -1,0 +1,141 @@
+namespace uspatentls
+
+// Each open draft resolves references exclusively against its own headings.
+priv struct Session {
+    drafts: Map<str, Draft> = Map.new<str, Draft>()
+}
+
+priv fn findings(mut draft: Draft, doc: heme.Document) -> Vec<heme.Diagnostic> from {} {
+    let report = diagnostics_for(draft, doc.uri().to_owned())
+    draft.reported_missing = move report.missing
+    move report.warnings
+}
+
+priv fn analyze(mut session: Session, ctx: heme.Context, mut client: heme.Client) {
+    let doc = ctx.document
+    // Heme filters language IDs before storage. Only a conflicting suffix
+    // can disqualify a document here. Its URI is fixed for its lifetime.
+    if conflicting_suffix(doc.uri()) { return }
+    if ctx.previous is .Some(previous) && session.drafts.index_of_str_opt(doc.uri()) is .Some(index) {
+        let reused = false
+        session.drafts.with_value_mut(index, |mut draft| {
+            reused = reuse(mut draft, previous, doc)
+            if reused { client.publish_diagnostics(doc, findings(mut draft, doc)) }
+        })
+        if reused { return }
+    }
+    let draft = parse(doc)
+    client.publish_diagnostics(doc, findings(mut draft, doc))
+    session.drafts.insert(doc.uri().to_owned(), move draft)
+}
+
+priv fn removed(mut session: Session, _workspace: heme.Workspace, uri: str, _reason: heme.Removal, mut _client: heme.Client) {
+    let _ = session.drafts.remove(uri)
+}
+
+priv fn target(draft: Draft, pos: heme.Position) -> Option<Mark> {
+    // A keyboard caret rests just after a token. An actual hit at this
+    // position always wins over a token that merely ends here.
+    let previous: Option<Mark> = .None
+    for claim in draft.claims {
+        if claim.heading.range.contains(pos) { return .Some(claim.heading) }
+        if claim.heading.range.end == pos { previous = .Some(claim.heading) }
+    }
+    for link in draft.links {
+        if link.first.range.contains(pos) { return .Some(link.first) }
+        if link.last.range.contains(pos) { return .Some(link.last) }
+        if link.first.range.end == pos { previous = .Some(link.first) }
+        if link.last.range.end == pos { previous = .Some(link.last) }
+    }
+    previous
+}
+
+priv fn describe(draft: Draft, id: u64) -> str {
+    let name = label(id)
+    let .Some(i) = draft.first_claim.lookup(id) else {
+        return missing_text(id, .None)
+    }
+    if draft.ambiguous.contains(id) {
+        return "$name has multiple headings. Go to Definition lists them all."
+    }
+    let claim = draft.claims[i]
+    let line = claim.heading.range.start.line + 1
+    let count: u64 = 0
+    for link in draft.links {
+        if mention(link, id).is_some() { count += 1 }
+    }
+    let text = if count == 1 { "$name · line $line · 1 reference" }
+        else { "$name · line $line · $count references" }
+    if !claim.preview.is_empty() { text.push("\n${claim.preview}") }
+    text
+}
+
+priv fn hover(mut session: Session, ctx: heme.Context, pos: heme.Position) -> heme.Answer<heme.Hover> {
+    let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
+    let .Some(mark) = target(draft, pos) else { return .Empty }
+    // VS Code also shows diagnostics at this position. A range may warn
+    // about a different number, so compare both location and identity.
+    if !draft.first_claim.contains(mark.id) {
+        for notice in draft.reported_missing {
+            if notice.id == mark.id && notice.range.contains_range(mark.range) { return .Empty }
+        }
+    }
+    .Value(heme.Hover { text: describe(draft, mark.id), range: .Some(mark.range) })
+}
+
+priv fn locations(draft: Draft, doc: heme.Document, id: u64, headings: bool, links: bool) -> Vec<heme.Location> from {} {
+    let result: Vec<heme.Location> = []
+    if headings {
+        for claim in draft.claims {
+            if claim.heading.id == id {
+                result.push(doc.location(claim.heading.range))
+            }
+        }
+    }
+    if links {
+        for link in draft.links {
+            if mention(link, id) is .Some(range) {
+                result.push(doc.location(range))
+            }
+        }
+    }
+    result
+}
+
+priv fn definition(mut session: Session, ctx: heme.Context, pos: heme.Position) -> heme.Answer<Vec<heme.Location>> {
+    let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
+    let .Some(mark) = target(draft, pos) else { return .Empty }
+    .Value(locations(draft, ctx.document, mark.id, true, false))
+}
+
+priv fn references(mut session: Session, ctx: heme.Context, pos: heme.Position, include: bool) -> heme.Answer<Vec<heme.Location>> {
+    let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
+    let .Some(mark) = target(draft, pos) else { return .Empty }
+    .Value(locations(draft, ctx.document, mark.id, include, true))
+}
+
+priv fn server() -> heme.Server<Session> {
+    let handlers = heme.Handlers<Session> {
+        server_info: .Some(heme.ServerInfo { name: "Heme US Patent" })
+        language_ids: [US_LANGUAGE]
+        analyze: .Some(analyze)
+        removed: .Some(removed)
+        hover: .Some(hover)
+        definition: .Some(definition)
+        references: .Some(references)
+        document_symbols: .Some(outline)
+        completion: .Some(complete)
+        code_actions: .Some(quick_fixes)
+    }
+    heme.Server.new(move Session {}, move handlers)
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let app = server()
+    try { app.serve_stdio()? } catch {
+        _ => {
+            std.sys.Stdio.eprintln("Could not read or write an LSP message.")
+            1
+        },
+    }
+}

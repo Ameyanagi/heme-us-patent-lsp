@@ -1,0 +1,47 @@
+namespace uspatentls
+
+test "combined withdrawal and amendment labels preserve the body and heading" {
+    for separator in [" - ", " – ", "— ", "-", "–", " — "] {
+        let draft = us("Claim 1 (Withdrawn${separator}Currently Amended): A hinge.\nClaim 2 (original): The hinge of claim 1.")
+        assert draft.claims.len() == 2
+        assert draft.claims[0].heading.id == 1 && draft.claims[0].preview == "A hinge."
+        assert draft.links.len() == 1 && draft.links[0].first.id == 1 && draft.links[0].owner == 2
+        assert diagnostics(draft).is_empty()
+    }
+    assert status("(withdrawn to currently amended)", 0).is_none()
+    assert status("(withdrawn - proposed)", 0).is_none()
+}
+
+test "a dotted canceled range creates neither a heading nor a link" {
+    for row in ["1. - 3. (canceled)", "  1. – 3 (Not Entered).", "Claims 1.-3. (canceled)", "1. - 3. (cancelled).",
+        "Claim 2 (canceled):", "Claim 7: (canceled)", "Claims 4–6 (canceled):", "Claim 2: (not entered):"] {
+        let draft = us("8. A switch.\n$row\n9. A plate of claim 8.")
+        assert draft.claims.len() == 2 && !draft.first_claim.contains(1)
+        assert draft.claims[0].block.end.line == 0
+        assert draft.links.len() == 1 && diagnostics(draft).is_empty()
+    }
+    let draft = us("1. - 3. A label on the housing.\n2. The housing of claim 1.")
+    assert draft.claims.len() == 2 && diagnostics(draft).is_empty()
+}
+
+test "standalone status lists do not become headings, citations or part of the previous block" {
+    for row in ["Claims 4, 5 and 7-9 (canceled)", "Claims 4, 5, and 7 through 9 (Not Entered):", "4., 5., 7. – 9. (Cancelled).",
+        "Claim 4 and Claim 7 (Canceled Herewith)", "Claims 4–5, 8 and 11–999999 [Canceled]", "4, 5 and 7-9 Canceled."] {
+        let draft = us("1. A lamp.\n3. A lamp of claim 1.\n   $row\n   Remarks on claim 99.\n10. A shade of claim 3.")
+        assert draft.claims.len() == 3 && draft.claims[1].block.end.line == 1
+        assert draft.links.len() == 2 && draft.links[1].owner == 10 && diagnostics(draft).is_empty()
+        assert draft.listing_marker
+    }
+    let prose = us("1. A hinge.\n3. A shade of\n  claims 4, 5 and 7-9, wherein a post supports the shade.")
+    assert prose.links.len() == 3 && prose.links[2].first.id == 7 && prose.links[2].last.id == 9
+}
+
+test "cancelled spellings require a row of their own to hide a heading" {
+    for row in ["1. (Canceled herewith)", "Claim 1 [Canceled]", "1. Canceled.", "Claim 1: Cancelled herewith."] {
+        let draft = us("$row\n2. A plate of claim 1.")
+        assert draft.claims.len() == 1 && draft.claims[0].heading.id == 2 && draft.listing_marker
+        assert diagnostics(draft).len() == 1
+    }
+    assert us("1. Canceled pulses are separated by a clock.").claims.len() == 1
+    assert us("1. A mask.\n2. A mask of claims 1 and 4 (canceled) or claim 5.").claims.len() == 2
+}

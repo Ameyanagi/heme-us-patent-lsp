@@ -1,0 +1,23 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "heme"
+      url: "https://github.com/Ameyanagi/heme-lsp.git"
+      version: "0.1.0"
+      commit: "4b8d98a3406b5c0f436a84c4fa15c7e2d9861f6a"
+      hash: "blake3:6b6c2245d7d4b7bdfbbbaf2f4f57398c2594fd507e74e0b111d7d6fef62b9469"
+      path: "heme"
+      deps: ["jsonrpc"]
+      caps: [.Stdio]
+    }
+    LockedDep {
+      name: "jsonrpc"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.26"
+      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      hash: "blake3:8a1f379c2dc5c104a848d3054e63718cef44a8c8c8ce68e5d31af107378d34e9"
+      path: "pkg/jsonrpc"
+    }
+  ]
+}

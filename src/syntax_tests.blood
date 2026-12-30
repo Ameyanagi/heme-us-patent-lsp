@@ -1,0 +1,31 @@
+namespace uspatentls
+
+test "header numbers accept mixed width, ideographic space and punctuation" {
+    assert heading("2. A lantern", 0) is .Some(h) && h.number.id == 2 && h.body == 2
+    assert heading("Claim １２: An assembly", 0) is .Some(h) && h.number.id == 12 && h.body == 13
+    assert heading("　Claim ２3: A lens.", 3) is .Some(h) && h.number.id == 23
+    assert heading("1.25 mm", 0).is_none()
+    assert heading("1.part", 0).is_none()
+    assert heading("Claim8. Foo", 0).is_none()
+    assert heading("0. Unknown", 0).is_none()
+    assert heading("Claim 123456789123456789123456.", 0).is_none()
+}
+
+test "numbers in measurements and identifiers do not start a reference" {
+    assert next_intro("reclaim 9 and counter-claim 2 then CLAIMED 3", 0).is_none()
+    assert next_intro("claim8 or 9", 0).is_none()
+    assert number("９８.7 mm", 0).is_none()
+    assert number("42X", 0).is_none()
+    assert number("４２．５", 0).is_none()
+    assert after_list("1, 25 mm", 1, false).is_none()
+    assert after_list("1, 25", 1, true) is .Some(slot) && slot.at == 3
+}
+
+test "draft comment markers require a boundary and leave URLs intact" {
+    assert comment_start("https://example.org/#3") == 22
+    assert comment_start("lamp // claim 8") == 5
+    assert comment_start("Figure １　# claim 2") == "Figure １　# claim 2".len()
+    assert comment_start("　# 貼り付け") == 3
+    assert comment_start("// 1. Ignore this") == 0
+    assert comment_start("lamp / rear") == 11
+}

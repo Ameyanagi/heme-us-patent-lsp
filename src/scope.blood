@@ -1,0 +1,13 @@
+namespace uspatentls
+
+// Trust an explicit language choice for neutral filenames and unsaved
+// buffers. A known conflicting suffix wins even for a raw LSP client.
+// Ignore query/fragment text and decode only the possible suffix bytes.
+priv fn conflicting_suffix(uri: str) -> bool {
+    let stop = std.text.find_byte_in(uri, 0, uri.len(), '?')
+    let end = std.text.find_byte_in(uri, 0, stop, '#')
+    let start = uri.floor_char_boundary(end - std.num.min(end, 3 * ".jppat".len()))
+    let tail = ""
+    std.enc.push_percent_decode_lossy(mut tail, uri[start..end])
+    std.text.ascii_lower_str(tail).ends_with(".jppat")
+}

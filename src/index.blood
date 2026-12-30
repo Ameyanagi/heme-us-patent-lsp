@@ -1,0 +1,282 @@
+namespace uspatentls
+
+priv const US_LANGUAGE: str = "heme-patent-us"
+priv const MAX_CLAIMS: u64 = 4096
+priv const MAX_LINKS: u64 = 16384
+
+// A link stores its two printed endpoints. Never allocate one entry per
+// number in a range such as 1–999999.
+@derive(Copy, Eq, Show)
+priv struct Mark { id: u64, range: heme.Range }
+
+@derive(Eq, Show)
+priv struct Link {
+    owner: u64
+    first: Mark
+    last: Mark
+    repeated: Option<Mark>
+}
+
+@derive(Eq, Show)
+priv struct Claim {
+    heading: Mark
+    block: heme.Range
+    has_status: bool = false
+    reference_words: u64 = 0
+    preview: str = ""
+}
+
+priv struct Draft {
+    sectioned: bool = false
+    listing_marker: bool = false
+    claims: Vec<Claim> = []
+    first_claim: Map<u64, u64> = Map.new<u64, u64>()
+    ambiguous: Set<u64> = Set.new<u64>()
+    links: Vec<Link> = []
+    reported_missing: Vec<Mark> = []
+    limited: bool = false
+}
+
+priv fn record_id(mut draft: Draft, id: u64, index: u64) {
+    if draft.first_claim.contains(id) { let _ = draft.ambiguous.insert(id) }
+    else { draft.first_claim.insert(id, index) }
+}
+
+// Avoid repeatedly converting the same Unicode prefix of a long line.
+@derive(Copy)
+priv struct Columns {
+    line: u64
+    encoding: heme.Encoding
+    byte: u64 = 0
+    units: u64 = 0
+}
+
+priv fn Columns.advance(mut col: Columns, line: str, to: u64) -> heme.Position {
+    col.units += col.encoding.units(line[col.byte..to])
+    col.byte = to
+    heme.Position { line: col.line, character: col.units }
+}
+
+priv fn Columns.mark(mut col: Columns, line: str, n: Number) -> Mark {
+    let start = col.advance(line, n.start)
+    let end = col.advance(line, n.end)
+    Mark { id: n.id, range: heme.Range { start, end } }
+}
+
+@derive(Copy)
+priv enum Section { Claims, Other, Boundary, Body }
+
+priv fn section(s: str) -> Section {
+    if incomplete_heading(s) || status_row(s) { return .Boundary }
+    if s.len() > 70 { return .Body }
+    let end = if s.ends_with(":") { s.len() - 1 } else { s.len() }
+    let raw: view str = s[..end].trim_end_view()
+    let label = std.text.ascii_lower_str(raw.to_owned())
+    match label {
+        "claims" | "what is claimed is" | "we claim" | "i claim" | "i/we claim" |
+        "the invention claimed is" | "what i claim is" | "what we claim is" |
+        "listing of claims" | "amendments to the claims" | "in the claims" | "claim listing" |
+        "what is claimed" | "it is claimed" | "what is claimed as new is" |
+        "having described the invention, what is claimed is" => .Claims,
+        "abstract" | "summary" | "background" | "description" | "specification" |
+        "drawings" | "brief description of the drawings" | "detailed description" |
+        "abstract of the disclosure" | "abstract of the invention" |
+        "field of the invention" | "background of the invention" | "summary of the invention" |
+        "brief summary of the invention" | "title of the invention" | "description of the invention" |
+        "detailed description of the invention" | "brief description of the invention" |
+        "remarks" | "notes" | "references" | "examples" => .Other,
+        _ => .Body,
+    }
+}
+
+priv fn has_claims_section(doc: heme.Document) -> bool {
+    for i in 0..doc.line_count() {
+        let .Some(line) = doc.line(i) else { continue }
+        let s: view str = line[..comment_start(line)]
+        let start = spaces(s, 0)
+        if start < s.len() && section(s[start..trimmed_end(s)]) is .Claims { return true }
+    }
+    false
+}
+
+priv fn excerpt(body: str) -> str {
+    bounded_excerpt(body, 140)
+}
+
+priv fn bounded_excerpt(body: str, limit: u64) -> str {
+    let start = spaces(body, 0)
+    let s: view str = body[start..].trim_end_view()
+    let end: u64 = 0
+    for _ in 0..limit {
+        if end == s.len() { break }
+        end += std.text.scalar_len(s.byte(end))
+    }
+    if end == s.len() { return s.to_owned() }
+    "${s[..end]}…"
+}
+
+priv struct Reader {
+    active: bool = false
+    pending: Option<Slot> = .None
+    seen: Set<u64> = Set.new<u64>()
+    heading_indent: u64 = 0
+    step_indent: Option<u64> = .None
+    introduces_steps: bool = false
+    joined_next_line: bool = false
+}
+
+priv fn indent(line: str, start: u64) -> u64 {
+    let width: u64 = 0
+    for c in line[..start].chars() {
+        width += match c { 9 => 4, 0x3000 => 2, 0xfeff => 0, _ => 1 }
+    }
+    width
+}
+
+priv fn introduces_steps(s: str) -> bool {
+    let end = trimmed_end(s)
+    if s[..end].ends_with(":") { return true }
+    if end < 8 || !s.is_char_boundary(end - 2) || !folded_at(s, end - 2, "of") { return false }
+    word_before(s, end - 2, "steps").is_some()
+}
+
+// "Claim 1" alone might be an unfinished heading. Only treat it as body
+// text if the preceding physical line clearly leads into a reference.
+priv fn expects_reference(doc: heme.Document, line: u64) -> bool {
+    if line == 0 { return false }
+    let .Some(s) = doc.line(line - 1) else { return false }
+    if comment_start(s) < s.len() { return false }
+    let end = trimmed_end(s)
+    let at = end
+    while at > 0 && std.text.is_ascii_alpha(s.byte(at - 1)) {
+        if end - at >= 8 { return false }
+        at -= 1
+    }
+    if at == end { return false }
+    let raw: view str = s[at..end]
+    let word = std.text.ascii_lower_str(raw.to_owned())
+    match word {
+        "to" | "of" | "in" | "by" | "from" | "under" | "and" | "or" | "through" => true,
+        _ => false,
+    }
+}
+
+// A deeper numbered list after a colon or "steps of" belongs to the
+// current method until it dedents. A named heading always starts a claim.
+priv fn method_step(mut reader: Reader, s: str, start: u64) -> bool {
+    // Only a numbered line can dedent the list. Physical wrapping may put
+    // the intervening prose back at the left margin.
+    if !reader.active || digit(s, start).is_none() || heading(s, start).is_none() { return false }
+    let width = indent(s, start)
+    if reader.step_indent is .Some(level) && width < level { reader.step_indent = .None }
+    if reader.introduces_steps && width > reader.heading_indent && reader.step_indent.is_none() {
+        reader.step_indent = .Some(width)
+    }
+    reader.step_indent.is_some()
+}
+
+priv fn scan_links(mut draft: Draft, mut col: Columns, s: str, initial: Option<Slot>, owner: u64, mut reader: Reader) {
+    let step = initial
+    while step is .Some(current) {
+        let slot = continued_list(s, current, reader.joined_next_line)
+        if slot.at == s.len() {
+            reader.pending = .Some(slot)
+            return
+        }
+        let .Some(n) = number(s, slot.at) else {
+            step = first_slot(s, slot.at)
+            continue
+        }
+        if slot.part == .First { reader.seen.clear() }
+        let mark = col.mark(s, n)
+        if slot.part == .Endpoint {
+            // A range separator can only follow a recorded first endpoint.
+            let index = draft.links.len() - 1
+            draft.links[index].last = mark
+            if mark.id != draft.links[index].first.id && !reader.seen.insert(mark.id) {
+                draft.links[index].repeated = .Some(mark)
+            }
+        } else {
+            if draft.links.len() >= MAX_LINKS { draft.limited = true; return }
+            let repeated: Option<Mark> = if reader.seen.insert(mark.id) { .None } else { .Some(mark) }
+            draft.links.push(Link { owner, first: mark, last: mark, repeated })
+        }
+        step = following_slot(s, slot, n.end)
+    }
+}
+
+priv fn segment(mut draft: Draft, mut col: Columns, s: str, start: u64, mut reader: Reader) {
+    let body = start
+    let wrapped: Option<Slot> = if reader.active {
+        wrapped_slot(s, start, reader.pending)
+    } else { .None }
+    reader.pending = .None
+    let step = method_step(mut reader, s, start)
+    if wrapped.is_none() && !step && heading(s, start) is .Some(h) {
+        if draft.claims.len() >= MAX_CLAIMS {
+            draft.limited = true
+            return
+        }
+        let begin = col.advance(s, start)
+        let mark = col.mark(s, h.number)
+        let block = heme.Range { start: begin, end: mark.range.end }
+        let index = draft.claims.len()
+        record_id(mut draft, mark.id, index)
+        draft.claims.push(Claim { heading: mark, block, has_status: h.has_status })
+        reader.active = true
+        reader.heading_indent = indent(s, start)
+        reader.step_indent = .None
+        body = h.body
+    }
+    if !reader.active { return }
+    let index = draft.claims.len() - 1
+    if draft.claims[index].preview.is_empty() { draft.claims[index].preview = excerpt(s[body..]) }
+    draft.claims[index].reference_words = reference_words(s, body, draft.claims[index].reference_words)
+    let owner = draft.claims[index].heading.id
+    let initial = if wrapped.is_some() { wrapped } else { first_slot(s, body) }
+    scan_links(mut draft, mut col, s, initial, owner, mut reader)
+    reader.introduces_steps = introduces_steps(s)
+    draft.claims[index].block.end = col.advance(s, s.len())
+}
+
+priv fn parse(doc: heme.Document) -> Draft {
+    let sectioned = has_claims_section(doc)
+    let draft = scan_lines(doc, 0, doc.line_count(), !sectioned)
+    draft.sectioned = sectioned
+    draft
+}
+
+// Both the complete parser and the edit path use this same state machine.
+priv fn scan_lines(doc: heme.Document, first: u64, after: u64, initially_enabled: bool) -> Draft {
+    let draft = Draft {}
+    let enabled = initially_enabled
+    let reader = Reader {}
+    for i in first..after {
+        let .Some(line) = doc.line(i) else { continue }
+        let s: view str = line[..comment_start(line)]
+        let start = spaces(s, 0)
+        if start == s.len() { reader.pending = .None; continue }
+        match section(s[start..trimmed_end(s)]) {
+            .Claims => { enabled = true; reader.active = false; continue },
+            .Other => { enabled = false; reader.active = false; continue },
+            .Boundary => {
+                // A US status-only row or an unfinished named heading can
+                // account for a missing number without declaring a claim.
+                draft.listing_marker = true
+                if !reader.active || !incomplete_heading(s[start..trimmed_end(s)]) ||
+                    !expects_reference(doc, i) {
+                    reader.active = false
+                    continue
+                }
+            },
+            .Body => (),
+        }
+        if !enabled { continue }
+        reader.joined_next_line = s.len() == line.len() && joins_next(doc, i, s)
+        let col = Columns { line: i, encoding: doc.encoding() }
+        segment(mut draft, mut col, s, start, mut reader)
+        if line.len() != s.len() { reader.pending = .None }
+        if draft.limited { return Draft { limited: true } }
+    }
+    draft
+}

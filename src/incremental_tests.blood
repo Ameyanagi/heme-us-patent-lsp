@@ -1,0 +1,157 @@
+namespace uspatentls
+
+priv fn snapshot(move text: str, encoding: heme.Encoding, version: i32) -> heme.Document {
+    heme.Document.new("untitled:draft", US_LANGUAGE.clone(), version, move text, encoding)
+}
+
+// Compare all observable state, including exact preview strings, repeated
+// endpoints, duplicate maps and the diagnostic order and related locations.
+priv fn equivalent(a: Draft, b: Draft) -> bool {
+    if a.limited != b.limited || a.sectioned != b.sectioned ||
+        a.listing_marker != b.listing_marker || a.claims != b.claims || a.links != b.links ||
+        a.first_claim.len() != b.first_claim.len() ||
+        a.ambiguous.len() != b.ambiguous.len() { return false }
+    for claim in b.claims {
+        let id = claim.heading.id
+        if a.first_claim.lookup(id) != b.first_claim.lookup(id) ||
+            a.ambiguous.contains(id) != b.ambiguous.contains(id) { return false }
+    }
+    let left = diagnostics_for(a, "untitled:draft")
+    let right = diagnostics_for(b, "untitled:draft")
+    left.missing == right.missing && std.json.encode(left.warnings) == std.json.encode(right.warnings)
+}
+
+priv fn compare_change(before: str, after: str, expected: bool) {
+    for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+        let old = snapshot(before.clone(), encoding, 1)
+        let new = snapshot(after.clone(), encoding, 2)
+        let draft = parse(old)
+        assert reuse(mut draft, old, new) == expected
+        let reference = if expected { parse(new) } else { parse(old) }
+        assert equivalent(draft, reference)
+        if expected {
+            assert reuse(mut draft, new, old)
+            assert equivalent(draft, parse(old))
+        }
+    }
+}
+
+test "localized US edits preserve previews, duplicate owners, wrapped ranges and shifted references" {
+    let source = "What is claimed is:\r\n1. A 💡 lamp.\r\n2. A lamp of claim 1.\r\n3. A lamp of claims 1 through\r\n   2 or 1.\r\n4. A lens of claim 3."
+    let line = "2. A lamp of claim 1."
+    for replacement in ["２. A lamp of claim\n   ９.", "1. A duplicate of claim 4.", "6. A shade.",
+        "2. A lamp.\n  A lens of claims 1-3.", "   A continuation of claim 4.",
+        "2. A lamp.\n5. A ring of claim 2.", "", "2. A lamp of claim 1. // claim 33", "2. (new) A lamp."] {
+        compare_change(source, source.replace(line, replacement), true)
+    }
+    compare_change(source, source.replace("   2 or 1.", "　４, or 3."), true)
+    compare_change(source, source.replace("3. A lamp", "\n\n3. A lamp"), true)
+    compare_change(source, source.replace("1. A 💡 lamp.", "1. A 🌧️ case.\r2. Another case."), true)
+    compare_change(source, "$source\n5. A pin of claim 1.", true)
+}
+
+test "changed control lines or a swallowed boundary cause an untouched full-rebuild fallback" {
+    let source = "1. A lamp.\n2. A step.\n   3.\n   A switch.\n4. A ring."
+    compare_change(source, source.replace("2. A step.", "2. The lamp of claim"), false)
+    compare_change(source, source.replace("2. A step.", "2. A method comprising:"), false)
+    for replacement in ["Claims:", "Claim 2 (canceled):", "Remarks", "What is claimed:"] {
+        compare_change(source, source.replace("2. A step.", replacement), false)
+    }
+}
+
+test "reuse requires matching document identity, language and coordinates" {
+    let old = snapshot("1. A shape.\n2. A shape of claim 1.", .Utf16, 1)
+    let draft = parse(old)
+    assert reuse(mut draft, old, old)
+    let changed = "1. A different shape."
+    let other = heme.Document.new("untitled:other", US_LANGUAGE.clone(), 2, changed.clone(), .Utf16)
+    assert !reuse(mut draft, old, other)
+    assert !reuse(mut draft, old, heme.Document.new("untitled:draft", "plaintext", 2, changed.clone(), .Utf16))
+    assert !reuse(mut draft, old, snapshot(changed.clone(), .Utf32, 2))
+    assert equivalent(draft, parse(old))
+}
+
+test "random editing sequences match a fresh parse after each cut, paste or line break" (seed: u64, mut t: std.Tape) {
+    let encoding: heme.Encoding = match t.pick(3) { 0 => .Utf8, 1 => .Utf16, _ => .Utf32 }
+    let options = ["", "\n", "\r", "\r\n", "💧", "　", "\n   ", "3. ", "９", "2", "9.", "///", "// ", "# ",
+        "claim ", "claims 1-", "claim\n    2.", " or ", " to 3 ", "2. A method comprising:", "Claim 4.",
+        "測定", "Ｐａｎｅｌ", "résumé", "2025", "🚦", "💧", "ΔT", "β", "１～３", "　", "４Ａ",
+        " claim 1, 88,\n or 77.", " of\nClaim 1\n", " and 3 or more", " in 2", "U.S. Pat. No. 123456 claim 9",
+        "claims 1/9", "\nClaims 4, 5 and 7–9 (canceled)\n", " any preceding claim", " claim 9 of US 123456",
+        "\nWhat is claimed:\n", "\nRemarks\n", "\nAbstract\n", "\nSummary\n", "\n1. (canceled)\n"]
+    let text = "1. A lamp.\r\n2. A lamp of claim 1.\n3. A panel of claims 1 through\r  ２ or 1.\n4. A method comprising:\n   1. a stage;\n   2. a test.\n5. A shade of claim 99.\n"
+    if seed % 4 == 0 {
+        let start = "Claims:\n"
+        text = "$start$text"
+    }
+    let old = snapshot(move text, encoding, 1)
+    let draft = parse(old)
+    for step in 2..8 {
+        let s = old.text()
+        let start = s.floor_char_boundary(t.pick(s.len() + 1))
+        let end = s.floor_char_boundary(std.num.min(start + t.pick(35), s.len()))
+        let content = "${s[..start]}${options[t.pick(options.len())]}${s[end..]}"
+        let new = snapshot(move content, encoding, step.to_i32())
+        if !reuse(mut draft, old, new) {
+            assert equivalent(draft, parse(old))
+            draft = parse(new)
+        }
+        assert equivalent(draft, parse(new))
+        old = move new
+    }
+}
+
+test "a small edit crossing either global index limit cannot publish a partial index" {
+    for headers in [true, false] {
+        let text = if headers { "1. A lamp.\n".repeat(MAX_CLAIMS) }
+            else { "1. A lamp of claims ${"3, ".repeat(MAX_LINKS - 1)}3.\n2. A lamp.\n3. A lens.\n" }
+        let old = snapshot(text.clone(), .Utf16, 1)
+        let new = snapshot("${text}4. A cap of claim 1.\n", .Utf16, 2)
+        let index = parse(old)
+        let count = index.claims.len()
+        let links = index.links.len()
+        assert !index.limited && !reuse(mut index, old, new)
+        assert index.claims.len() == count && index.links.len() == links
+        // The full parser's limit behavior is exercised in index_tests.
+        let limited = Draft { limited: true }
+        assert !reuse(mut limited, new, old)
+    }
+}
+
+test "preamble and non-claim edits keep the section state across both reuse boundaries" {
+    let text = "1. Ignore this.\nClaims:\n1. A lamp.\n2. A lamp of claim 1.\nReferences\n3. Skip this too."
+    compare_change(text, text.replace("Ignore this.", "💡 claim 9.\n\n"), true)
+    compare_change(text, text.replace("Skip this too.", "💡 claim 9."), true)
+}
+
+test "an edited range containing a repeated endpoint remains navigable after a line insertion" {
+    let source = "1. A clip.\n2. A shade.\n3. The clip of claims 2 or 1 through\n  2.\n4. A plate."
+    let old = snapshot(source.clone(), .Utf16, 1)
+    let new = snapshot(source.replace("A clip.", "A clip.\r\n   💡 A pin."), .Utf16, 2)
+    let draft = parse(old)
+    assert reuse(mut draft, old, new) && equivalent(draft, parse(new))
+    let endpoint = draft.links[1].last
+    assert endpoint.range.start.line == 4
+    assert target(draft, endpoint.range.end) == .Some(endpoint)
+    let warnings = findings(mut draft, new)
+    assert warnings.len() == 1 && warnings[0].code == .Some("repeated-reference")
+    assert warnings[0].range == endpoint.range
+    let options = suggestions(new, draft, endpoint.range.start)
+    assert options is .Some(list) && list.items[1].text_edit is .Some(edit) && edit.range == endpoint.range
+}
+
+test "new status, external, wrapped conjunction, lookbehind and punctuation guards survive incremental changes" {
+    let before = "1. A widget.\n2. A widget of claim 1, 99,\n   or 88.\n3. A lamp of claim 9."
+    for line in [" and 9.", "   or 88 mm wide.", "   or 88 or fewer pins.", "   or 88.\n  and claim 2.", ""] {
+        compare_change(before, before.replace("   or 88.", line), true)
+    }
+    let block = "1. A lamp.\n2. A lamp of\n   Claim 1\n  and a post of claim 9.\n3. A cap."
+    compare_change(block, block.replace("lamp of", "lamp."), true)
+    for row in ["Claims 3, 4 (canceled)", "Claim 4 [Canceled]", "7. Canceled."] {
+        compare_change(before, "$before\n$row", false)
+    }
+    for phrase in ["U.S. Pat. No. 9,123,456 claim 9", "claim 9 of U.S. Patent No. 123456",
+        "claim 9 in 3 colors", "claims 1/9", "any preceding claim", "claim 1 and 3 or more screws"] {
+        compare_change(before, before.replace("claim 9.", "$phrase."), true)
+    }
+}

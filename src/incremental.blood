@@ -1,0 +1,128 @@
+namespace uspatentls
+
+// A claims marker anywhere in the file changes the interpretation of its
+// preamble. Rebuild on edits to section boundaries in either snapshot,
+// including the US status rows recorded by listing_marker.
+priv fn has_boundary(doc: heme.Document, first: u64, after: u64) -> bool {
+    for i in first..after {
+        let .Some(line) = doc.line(i) else { return true }
+        let s: view str = line[..comment_start(line)]
+        let start = spaces(s, 0)
+        if start < s.len() && !(section(s[start..trimmed_end(s)]) is .Body) { return true }
+    }
+    false
+}
+
+priv fn shift_range(range: heme.Range, change: heme.LineChange) -> heme.Range {
+    let shifted = range
+    shifted.start.line = range.start.line - change.previous_end + change.end
+    shifted.end.line = range.end.line - change.previous_end + change.end
+    shifted
+}
+
+priv fn shift_mark(mark: Mark, change: heme.LineChange) -> Mark {
+    Mark { id: mark.id, range: shift_range(mark.range, change) }
+}
+
+priv fn shift_tail(mut draft: Draft, claims: u64, links: u64, change: heme.LineChange) {
+    if change.previous_end == change.end { return }
+    for i in claims..draft.claims.len() {
+        draft.claims[i].heading = shift_mark(draft.claims[i].heading, change)
+        draft.claims[i].block = shift_range(draft.claims[i].block, change)
+    }
+    for i in links..draft.links.len() {
+        draft.links[i].first = shift_mark(draft.links[i].first, change)
+        draft.links[i].last = shift_mark(draft.links[i].last, change)
+        if draft.links[i].repeated is .Some(mark) {
+            draft.links[i].repeated = .Some(shift_mark(mark, change))
+        }
+    }
+}
+
+// Keep owned previews in the unchanged prefix and suffix. Equal-sized
+// replacements, such as a single edited reference, never move the suffix.
+priv fn splice<T: std.Storable>(mut items: Vec<T>, first: u64, after: u64, move replacement: Vec<T>) {
+    let size = items.len()
+    let index = first
+    for item in move replacement {
+        if index < after { items[index] = move item } else { items.push(move item) }
+        index += 1
+    }
+    if index < after {
+        std.slice.rotate(mut items, index, after, size)
+        items.truncate(size - (after - index))
+    } else if index > after {
+        let end = items.len()
+        std.slice.rotate(mut items, after, size, end)
+    }
+}
+
+priv fn same_numbers(draft: Draft, first: u64, after: u64, next: Draft) -> bool {
+    if after - first != next.claims.len() { return false }
+    for i in 0..next.claims.len() {
+        if draft.claims[first + i].heading.id != next.claims[i].heading.id { return false }
+    }
+    true
+}
+
+priv fn reindex(mut draft: Draft) {
+    draft.first_claim.clear()
+    draft.ambiguous.clear()
+    for i in 0..draft.claims.len() {
+        let id = draft.claims[i].heading.id
+        record_id(mut draft, id, i)
+    }
+}
+
+// Replay from the preceding unchanged heading through the following one.
+// A recognized heading resets pending lists, method indentation and owner.
+// If that heading is now part of a wrapped citation or a method step, we
+// have not converged. Return false without mutating any part of the index.
+priv fn reuse(mut draft: Draft, previous: heme.Document, doc: heme.Document) -> bool {
+    if draft.limited || previous.uri() != doc.uri() || previous.language_id() != doc.language_id() ||
+        previous.encoding() != doc.encoding() { return false }
+    let .Some(change) = doc.changes_since(previous) else { return true }
+    if draft.claims.is_empty() || has_boundary(previous, change.start, change.previous_end) ||
+        has_boundary(doc, change.start, change.end) { return false }
+
+    let first = std.slice.partition_point(draft.claims, |c| { c.block.start.line < change.start })
+    let after = std.slice.partition_point(draft.claims, |c| { c.block.start.line < change.previous_end })
+    let start: u64 = 0
+    if first > 0 {
+        first -= 1
+        start = draft.claims[first].block.start.line
+    }
+    let has_tail = after < draft.claims.len()
+    let old_end = previous.line_count()
+    if has_tail {
+        old_end = draft.claims[after].block.start.line
+    }
+    let end = old_end - change.previous_end + change.end
+    let stop = if has_tail { end + 1 } else { end }
+    let next = scan_lines(doc, start, stop, start > 0 || !draft.sectioned)
+    if next.limited { return false }
+    if has_tail {
+        let cut = std.slice.partition_point(next.claims, |c| { c.block.start.line < end })
+        if cut == next.claims.len() || next.claims[cut].heading != shift_mark(draft.claims[after].heading, change) {
+            return false
+        }
+        let through = std.slice.partition_point(next.links, |l| { l.first.range.start.line < end })
+        next.claims.truncate(cut)
+        next.links.truncate(through)
+    }
+
+    let low = std.slice.partition_point(draft.links, |l| { l.first.range.start.line < start })
+    let high = std.slice.partition_point(draft.links, |l| { l.first.range.start.line < old_end })
+    let claims = first + next.claims.len()
+    let links = low + next.links.len()
+    if claims + draft.claims.len() - after > MAX_CLAIMS || links + draft.links.len() - high > MAX_LINKS {
+        return false
+    }
+    let rebuild = !same_numbers(draft, first, after, next)
+    splice(mut draft.claims, first, after, move next.claims)
+    splice(mut draft.links, low, high, move next.links)
+    shift_tail(mut draft, claims, links, change)
+    if rebuild { reindex(mut draft) }
+    draft.reported_missing.clear()
+    true
+}
