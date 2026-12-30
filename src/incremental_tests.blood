@@ -155,3 +155,13 @@ test "new status, external, wrapped conjunction, lookbehind and punctuation guar
         compare_change(before, before.replace("claim 9.", "$phrase."), true)
     }
 }
+
+test "changing a wrapped attribution updates the following line and retains later local links" {
+    let before = "1. A lamp.\n2. A lamp of\n   claim 9.\n3. A shade of claim 1."
+    for source in ["the '456 patent,", "the parent application,", "U.S. Pat. No. 9,123,456,", "EP 1234567 A1, as recited in"] {
+        let changed = before.replace("lamp of\n", "lamp of $source\n")
+        compare_change(before, changed, true)
+        let draft = us(changed)
+        assert draft.links.len() == 1 && draft.links[0].owner == 3
+    }
+}

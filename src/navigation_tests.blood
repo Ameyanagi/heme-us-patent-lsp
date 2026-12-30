@@ -157,6 +157,18 @@ test "external identifiers never offer local completions, including while erasin
     }
 }
 
+test "a reference attributed to another patent stays out of completion on a wrap" {
+    for source in ["the '456 patent, ", "the parent application, ", "U.S. Pat. No. 9,123,456,\n  ",
+        "EP 1234567 A1,\n   as recited in ", "U.S. Pat. No. 9,123,456, as recited in "] {
+        for number in ["", "1", "９"] {
+            let doc = snapshot("1. A lamp.\n2. The lamp of ${source}claim $number", .Utf16, 1)
+            let draft = parse(doc)
+            let point = draft.claims[1].block.end
+            assert draft.links.is_empty() && suggestions(doc, draft, point).is_none()
+        }
+    }
+}
+
 test "a wrapped singular list supports completion both before its final digits and at the interior item" {
     let doc = snapshot("1. A lamp.\n2. A lamp of claim 1, 99,\n  or ", .Utf16, 1)
     let draft = parse(doc)

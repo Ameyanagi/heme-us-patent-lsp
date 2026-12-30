@@ -188,6 +188,22 @@ test "unparsed or foreign dependencies in the source, target or its ancestors bl
     assert choices("1. A lamp.\n2. U.S. Pat. No. 9,123,456 claim 9, wherein the lamp is blue.").is_empty()
 }
 
+test "a publication or parent document before the reference suppresses local repairs" {
+    let basis = "1. A lamp.\n2. A stand.\n3. The lamp of "
+    for source in ["the '456 patent, ", "the ’456 patent, ", "the parent application, ",
+        "U.S. Pat. No. 9,123,456,\n", "U.S. Pat. No. 9,123,456, as recited in ",
+        "WO 2023/012345, as recited in ", "EP 1234567 A1,\n   as recited in ",
+        "the earlier publication, described at length in\n  the text of ",
+        "the parent application, at column 2, as recited in ",
+        "the '456 patent\n  and further discussed as an example in "] {
+        assert choices("${basis}${source}claim 9.").is_empty()
+        assert choices("${basis}${source}claim 9, wherein the lamp is green.").is_empty()
+    }
+    assert choices("1. A patent holder.\n2. A stand.\n3. A lamp // patent no. 123\n of claim 9.").len() == 2
+    assert choices("${basis}the patented article of claim 9.").len() == 2
+    assert choices("${basis}claim 9, wherein an application supplies power.").len() == 2
+}
+
 test "bounded choices count only eligible omissions and expose differing words past a shared opening" {
     let stem = "A detector with a light source attached to a frame and having"
     let options = choices("1. $stem red pins.\n2. $stem blue pins.\n3. A lens.\n4. A shade.\n5. A cap of claim 88.\n6. A pin of claim 2.\n7. A lamp of claim 9.")

@@ -158,6 +158,21 @@ test "patent identifiers next to a citation keep it out of the local index in ei
     assert same.links.len() == 1 && same.links[0].first.id == 9 && diagnostics(same).len() == 1
 }
 
+test "a named source or a wrapped publication number qualifies just the adjacent claim" {
+    for phrase in ["the '456 patent, claim 9", "the ’456 patent, claim 1", "the parent application, claim 9",
+        "U.S. Pat. No. 9,123,456,\nclaim 9", "U.S. Pat. No. 9,123,456, as recited in claim 9",
+        "EP 1234567 A1,\n   as recited in claim 9", "WO 2023/012345, as recited in claim 9",
+        "claim 1 of the '456 patent", "claim 9 of the parent application"] {
+        let doc = snapshot("1. A lamp.\n2. A stand.\n3. A lamp of $phrase, unlike the lamp of claim 2.", .Utf16, 1)
+        let draft = parse(doc)
+        assert draft.claims.len() == 3 && draft.links.len() == 1
+        assert draft.links[0].first.id == 2 && diagnostics(draft).is_empty()
+        assert locations(draft, doc, 1, false, true).is_empty()
+    }
+    let current = us("1. A lamp.\n2. An application of claim 1, containing the word patent.\n3. A patent holder of claim 9.")
+    assert current.links.len() == 2 && diagnostics(current).len() == 1
+}
+
 test "a singular list may wrap before its final conjunction but stops at a quantity" {
     for line in ["   or 88.", "AND 88.", "   or claim 88.", "   or 88, wherein a lamp has a switch."] {
         let draft = us("1. A widget.\n2. The widget of claim 1, 99,\n$line")

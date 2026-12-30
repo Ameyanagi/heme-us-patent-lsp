@@ -1,5 +1,7 @@
 namespace uspatentls
 
+priv const ATTRIBUTIONS: [str; 5] = ["as recited in", "as set forth in", "as described in", "as disclosed in", "according to"]
+
 // Only suppress a citation when the adjacent identifier has a recognizable
 // publication marker. Bound this lookaround even on very long pasted lines.
 priv fn us_publication_marker(s: str) -> bool {
@@ -16,12 +18,65 @@ priv fn us_publication_marker(s: str) -> bool {
     false
 }
 
+// Short forms such as "the ’456 patent" and "the parent application"
+// qualify a reference on either side. Require the modifier and the noun.
+priv fn named_source(s: str, start: u64) -> Option<u64> {
+    let at = start
+    if s.matches_at(at, "'") || s.matches_at(at, "’") || s.matches_at(at, "‘") {
+        at = number(s, at + std.text.scalar_len(s.byte(at)))?.end
+    } else if after_word(s, at, "parent") is .Some(end) { at = end }
+    else if after_word(s, at, "prior") is .Some(end) { at = end }
+    else if after_word(s, at, "earlier") is .Some(end) { at = end }
+    else if after_word(s, at, "cited") is .Some(end) { at = end }
+    else { return .None }
+    let noun = spaces(s, at)
+    if noun == at { return .None }
+    for word in ["patent", "application", "publication"] {
+        let end = noun + word.len()
+        if folded_at(s, noun, word) && (end == s.len() || !std.text.is_ascii_alnum(s.byte(end))) {
+            return .Some(end)
+        }
+    }
+    .None
+}
+
+priv fn named_source_ending(s: str) -> bool {
+    let start = s.len()
+    for _ in 0..2 {
+        start = trimmed_end(s[..start])
+        while start > 0 {
+            let prev = s.floor_char_boundary(start - 1)
+            if is_space(s, prev) { break }
+            start = prev
+        }
+    }
+    named_source(s, start) == .Some(s.len())
+}
+
 priv fn external_before(line: str, keyword: u64) -> bool {
     if keyword == 0 { return false }
     let from = line.floor_char_boundary(keyword - std.num.min(keyword, 128))
     let s: view str = line[from..keyword]
     let at = trimmed_end(s)
+    if at == 0 { return false }
+    // A usual "... of claim" or "... claims" needs neither phrase scan.
+    // All the attribution phrases end in "in" or "to".
+    let tail = std.text.ascii_lower(s.byte(at - 1))
+    if tail == 'n' || tail == 'o' {
+        for lead in ATTRIBUTIONS {
+            if at < lead.len() { continue }
+            let begin = at - lead.len()
+            if begin > 0 && std.text.is_ascii_alnum(s.byte(begin - 1)) { continue }
+            if s.is_char_boundary(begin) && folded_at(s, begin, lead) {
+                at = trimmed_end(s[..begin])
+                break
+            }
+        }
+    }
     if at > 0 && (s.byte(at - 1) == ',' || s.byte(at - 1) == ':') { at = trimmed_end(s[..at - 1]) }
+    if at == 0 { return false }
+    let last = std.text.ascii_lower(s.byte(at - 1))
+    if (last == 't' || last == 'n') && named_source_ending(s[..at]) { return true }
     if at >= 2 && std.text.is_ascii_digit(s.byte(at - 1)) &&
         (s.byte(at - 2) == 'A' || s.byte(at - 2) == 'B') {
         at = trimmed_end(s[..at - 2])
@@ -37,6 +92,22 @@ priv fn external_before(line: str, keyword: u64) -> bool {
     us_publication_marker(marker)
 }
 
+// Do not lose the source of "Pat. No. 9,123,456,\n  claim 9". Skip only
+// that initial keyword. Another reference on the same line may be local.
+priv fn local_body(doc: heme.Document, line: u64, s: str, body: u64) -> u64 {
+    if line == 0 { return body }
+    let at = spaces(s, body)
+    if at < s.len() && std.text.ascii_lower(s.byte(at)) == 'a' {
+        for lead in ATTRIBUTIONS {
+            if after_word(s, at, lead) is .Some(end) { at = spaces(s, end); break }
+        }
+    }
+    if !folded_at(s, at, "claim") { return body }
+    let .Some(previous) = doc.line(line - 1) else { return body }
+    if external_before(previous, previous.len()) && comment_start(previous) == previous.len() { return at + 5 }
+    body
+}
+
 // Also recognize "claim 9 of U.S. Patent No. 9,123,456". Keep a local
 // reference earlier on the same line independent of this phrase.
 priv fn external_after(s: str, digits: u64) -> bool {
@@ -48,6 +119,8 @@ priv fn external_after(s: str, digits: u64) -> bool {
         else if after_word(s, at, "from") is .Some(end) { end }
         else { return false }
     let from = spaces(s, end)
+    let noun = if after_word(s, from, "the") is .Some(article) { spaces(s, article) } else { from }
+    if named_source(s, noun).is_some() { return true }
     let i = from
     while i < s.len() && i - from < 48 {
         if digit(s, i).is_some() { return us_publication_marker(s[from..i].trim_end_view()) }

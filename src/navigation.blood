@@ -42,7 +42,8 @@ priv fn wrapped_insertion(doc: heme.Document, claim: Claim, line: u64, prefix: s
     for i in from..line {
         let text = doc.line(i)?
         if comment_start(text) != text.len() { pending = .None; continue }
-        let at = if i == heading.line { doc.offset_at(heading)? - doc.line_start(i)? } else { spaces(text, 0) }
+        let at = if i == heading.line { doc.offset_at(heading)? - doc.line_start(i)? }
+            else { local_body(doc, i, text, spaces(text, 0)) }
         let wrapped = wrapped_slot(text, at, pending)
         let initial = if wrapped.is_some() { wrapped } else { first_slot(text, at) }
         pending = trailing_slot(text, initial, joined && i + 1 == line)
@@ -71,7 +72,8 @@ priv fn suggestions(doc: heme.Document, draft: Draft, point: heme.Position) -> O
     let current = std.slice.partition_point(draft.claims, |claim| { claim.block.start.at_or_before(point) })
     if current == 0 { return .None }
     let active = draft.claims[current - 1]
-    let body = if active.heading.range.end.line == point.line { doc.offset_at(active.heading.range.end)? - start_line } else { 0 }
+    let body = if active.heading.range.end.line == point.line { doc.offset_at(active.heading.range.end)? - start_line }
+        else { local_body(doc, point.line, line, 0) }
     if cursor < body { return .None }
 
     let start = cursor

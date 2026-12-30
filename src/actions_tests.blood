@@ -109,6 +109,33 @@ test "edits and a close and reopen at the same numeric version invalidate old ch
     editor.shutdown()?
 }
 
+test "an inserted source removes local actions, including after a wrap or an obsolete diagnostic hint" {
+    let client = heme.TestClient.new(move server())?
+    let uri = "untitled:source"
+    let lead = "1. A lamp.\n2. A base.\n3. A lamp of "
+    let original = "${lead}claim 9."
+    client.open(uri, US_LANGUAGE, original)?
+    let range = client.diagnostics(uri).get()?.diagnostics[0].range
+    let initial = client.code_actions(uri, range)?.get()?
+    assert initial.len() == 2
+    for source in ["the ‘456 patent, ", "U.S. Pat. No. 9,123,456,\n   ", "the parent application, "] {
+        let text = "${lead}${source}claim 9."
+        client.replace(uri, text)?
+        assert client.diagnostics(uri).get()?.diagnostics.is_empty()
+        let doc = snapshot(text.clone(), .Utf16, 2)
+        let caret = doc.position_at(text.len() - 2).get()?
+        let request = heme.CodeActionContext { diagnostics: [initial[0].diagnostics[0].reported()] }
+        let selection = heme.Range { start: caret, end: caret }
+        assert client.code_actions_with(uri, selection, move request)?.get()?.is_empty()
+        assert client.definition(uri, caret)?.is_none() && client.hover(uri, caret)?.is_none()
+        assert client.completion(uri, caret)?.is_none()
+        assert (try client.apply_action(initial[0])) is .Err(heme.TestError.Unexpected)
+        client.replace(uri, original)?
+        assert client.code_actions(uri, range)?.get()?.len() == 2
+    }
+    client.shutdown()?
+}
+
 test "a Quick Fix is absent for grouped, status, duplicate, ambiguous and unsuitable references" {
     let editor = heme.TestClient.new(move server())?
     let uri = "untitled:blocked"

@@ -205,7 +205,7 @@ priv fn scan_links(mut draft: Draft, mut col: Columns, s: str, initial: Option<S
     }
 }
 
-priv fn segment(mut draft: Draft, mut col: Columns, s: str, start: u64, mut reader: Reader) {
+priv fn segment(mut draft: Draft, mut col: Columns, doc: heme.Document, s: str, start: u64, mut reader: Reader) {
     let body = start
     let wrapped: Option<Slot> = if reader.active {
         wrapped_slot(s, start, reader.pending)
@@ -233,7 +233,8 @@ priv fn segment(mut draft: Draft, mut col: Columns, s: str, start: u64, mut read
     if draft.claims[index].preview.is_empty() { draft.claims[index].preview = excerpt(s[body..]) }
     draft.claims[index].reference_words = reference_words(s, body, draft.claims[index].reference_words)
     let owner = draft.claims[index].heading.id
-    let initial = if wrapped.is_some() { wrapped } else { first_slot(s, body) }
+    let from = if body == start { local_body(doc, col.line, s, body) } else { body }
+    let initial = if wrapped.is_some() { wrapped } else { first_slot(s, from) }
     scan_links(mut draft, mut col, s, initial, owner, mut reader)
     reader.introduces_steps = introduces_steps(s)
     draft.claims[index].block.end = col.advance(s, s.len())
@@ -274,7 +275,7 @@ priv fn scan_lines(doc: heme.Document, first: u64, after: u64, initially_enabled
         if !enabled { continue }
         reader.joined_next_line = s.len() == line.len() && joins_next(doc, i, s)
         let col = Columns { line: i, encoding: doc.encoding() }
-        segment(mut draft, mut col, s, start, mut reader)
+        segment(mut draft, mut col, doc, s, start, mut reader)
         if line.len() != s.len() { reader.pending = .None }
         if draft.limited { return Draft { limited: true } }
     }

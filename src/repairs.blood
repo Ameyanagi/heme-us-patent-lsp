@@ -40,6 +40,26 @@ priv fn explicit_reference(s: str, n: Number, final_line: bool) -> bool {
     suffix.starts_with(",") && after_word(s, spaces(s, tail + 1), "wherein").is_some()
 }
 
+// A remote description may separate a publication from its claim by
+// several lines. Navigation uses adjacent context, but avoid offering an
+// edit when the referring claim names a possible source farther back.
+priv fn source_hint(s: str) -> bool {
+    let at: u64 = 0
+    while at < s.len() {
+        if !std.text.is_ascii_alpha(s.byte(at)) { at += std.text.scalar_len(s.byte(at)); continue }
+        let start = at
+        while at < s.len() && std.text.is_ascii_alpha(s.byte(at)) { at += 1 }
+        let word: view str = s[start..at]
+        for marker in ["patent", "publication", "application"] {
+            if std.text.eq_ignore_ascii_case(word, marker) { return true }
+        }
+        if s.matches_at(at, ".") &&
+            (std.text.eq_ignore_ascii_case(word, "pat") || std.text.eq_ignore_ascii_case(word, "pub")) { return true }
+        if word.len() == 2 && digit(s, spaces(s, at)).is_some() && us_publication_marker(word) { return true }
+    }
+    false
+}
+
 priv fn repair_width(doc: heme.Document, mark: Mark, owner: Claim) -> Option<bool> {
     let line = mark.range.start.line
     let raw = doc.line(line)?
@@ -49,6 +69,11 @@ priv fn repair_width(doc: heme.Document, mark: Mark, owner: Claim) -> Option<boo
     let s: view str = raw[..trimmed_end(raw[..stop])]
     let start = doc.offset_at(mark.range.start)? - base
     if start >= s.len() { return .None }
+    if source_hint(s[..start]) { return .None }
+    for i in owner.block.start.line..line {
+        let previous = doc.line(i)?
+        if source_hint(previous[..comment_start(previous)]) { return .None }
+    }
     let n = number(s, start)?
     if n.id != mark.id || doc.line_range(line, start, n.end)? != mark.range { return .None }
     let wide = s.byte(start) >= 128
