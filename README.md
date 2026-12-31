@@ -1,5 +1,7 @@
 # Heme US Patent
 
+**[Read the documentation](https://ameyanagi.github.io/heme-us-patent-lsp/)**
+
 Draft a US patent specification and its claims in VS Code. Compare nested preferred ranges with the values in each example, see which listed alternatives an embodiment uses, and follow numbered claims in either direction. The [Blood](https://github.com/anomalyco/blood) server uses [Heme](https://github.com/Ameyanagi/heme-lsp) over standard I/O. Each open draft has its own in-memory index.
 
 ```text
@@ -13,6 +15,8 @@ The coating thickness is 18000 nm.
 ```
 
 Hover over the last range to see `Alternative Example 2 · 18000 nm · 18 µm · inside range`.
+
+The guides cover [installation and two worked examples](https://ameyanagi.github.io/heme-us-patent-lsp/getting-started/), [specification checks](https://ameyanagi.github.io/heme-us-patent-lsp/specification/), [claim references](https://ameyanagi.github.io/heme-us-patent-lsp/claims/), [editor features](https://ameyanagi.github.io/heme-us-patent-lsp/features/) and the [protocol](https://ameyanagi.github.io/heme-us-patent-lsp/protocol/).
 
 This is an experimental editing aid. It does not give legal advice, assess patent validity or check filing requirements. A quiet editor only means the supported checks found no issue.
 
@@ -170,11 +174,15 @@ scripts/test-vscode.sh
 scripts/test-vscode.sh --packaged
 ```
 
-The seed sweep runs the randomized tests, including comparisons with a fresh parse after each edit. The ordinary run covers the remaining regressions and the public Heme session. [CI](.github/workflows/ci.yml) also checks the shell scripts. Install Xvfb and xauth for the isolated editor tests. Set `VSCODE_BIN` to the VS Code executable if it is outside PATH.
+The seed sweep runs the randomized tests, including comparisons with a fresh parse after each edit. The ordinary run covers the remaining regressions and the public Heme session. [CI](.github/workflows/ci.yml) also checks the shell scripts. On `main` it uploads the VSIX it tested as a workflow artifact for 14 days. Install Xvfb and xauth for the isolated editor tests. Set `VSCODE_BIN` to the VS Code executable if it is outside PATH.
 
 To compare update costs, run `blood bench --frozen --samples 15 --warmup-ms 25 --min-ms 100`. The [paired Blood benchmarks](src/benchmark_tests.blood) alternate a reference edit and undo in 32- and 512-claim drafts. The `lines` pairs insert and remove a continuation in 512-claim drafts. The `full` and `edit` paths both compute diagnostics. The timings exclude snapshot creation and editor communication.
 
 Both editor tests run in disposable profiles in Restricted Mode. The first links the built source extension. The second installs only the packaged VSIX. A metadata-only development extension hosts the tests. Each run checks three cold starts, one by filename and one with each example command. The tests verify that plain text and unrelated files stay inactive. They apply and undo the second Quick Fix on files and unsaved copies, follow the changed links (`LocationLink`), switch languages, check the child executable and restart it. They also check folding, selection steps, write/read highlights, claim dependencies and unit-conversion inlay hints. They compare the collector's ranges and materials, trigger and undo a range warning, and complete preference wording. Finally, they verify that settings and files remain unchanged on disk.
+
+## Documentation
+
+The [published guides](https://ameyanagi.github.io/heme-us-patent-lsp/) come from [docs](docs/). See [website](website/README.md) to edit, build and test them. The [Heme guides](https://ameyanagi.github.io/heme-lsp/) describe the framework.
 
 ## License
 
