@@ -8,7 +8,7 @@ Heme US Patent is an experimental editing aid. It does not give legal advice, as
 
 If you used the combined **Heme Patent Claims** extension, uninstall or disable `heme-local.heme-patent` first. Both extensions register the same US language ID, so running both can duplicate results.
 
-You need Linux x64, Blood 0.0.26, Clang 16 or later, Git, Node.js 22 or later with npm, Bash, unzip and desktop VS Code. Clone the [repository](https://github.com/Ameyanagi/heme-us-patent-lsp) and run these commands from its root. The first build fetches the locked dependencies.
+You need Linux x64, Blood 0.0.30, Clang 16 or later, Git, Node.js 22 or later with npm, Bash, unzip and desktop VS Code. Clone the [repository](https://github.com/Ameyanagi/heme-us-patent-lsp) and run these commands from its root. The first build fetches the locked dependencies.
 
 ```sh
 scripts/package.sh

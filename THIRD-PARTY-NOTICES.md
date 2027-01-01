@@ -2,7 +2,7 @@
 
 ## Heme
 
-This project adapts the US grammar, editor integration, example and tests from [Heme Patent Claims at d58630c](https://github.com/Ameyanagi/heme-patent-lsp/commit/d58630c88bd4c84057a5ef593a47add8989da3ba). It uses the [Heme language server framework at 0e3e014](https://github.com/Ameyanagi/heme-lsp/tree/0e3e014772ca130b6f9fc0da5f8096873f69154b). The decimal arithmetic for measurements is adapted from [Heme JP Patent](https://github.com/Ameyanagi/heme-jp-patent-lsp).
+This project adapts the US grammar, editor integration, example and tests from [Heme Patent Claims at d58630c](https://github.com/Ameyanagi/heme-patent-lsp/commit/d58630c88bd4c84057a5ef593a47add8989da3ba). It uses the [Heme language server framework at 7039639](https://github.com/Ameyanagi/heme-lsp/tree/70396398deb96905ba6fb223763d5fe6eb5f3915). The decimal arithmetic for measurements is adapted from [Heme JP Patent](https://github.com/Ameyanagi/heme-jp-patent-lsp).
 
 Copyright (c) 2026 Ameyanagi and contributors. All three are available under `MIT OR Apache-2.0`. The repository includes [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE). The packaged extension includes both licenses in `LICENSE.txt`.
 
@@ -12,7 +12,7 @@ The editor uses [vscode-languageclient](https://github.com/microsoft/vscode-lang
 
 ## Blood
 
-The native server uses the [Blood 0.0.26 standard library and JSON-RPC package](https://github.com/anomalyco/blood/tree/v0.0.26). The [upstream notices](https://github.com/anomalyco/blood/blob/v0.0.26/THIRD-PARTY-NOTICES.md) describe the components of that distribution.
+The native server uses the [Blood 0.0.30 standard library and JSON-RPC package](https://github.com/anomalyco/blood/tree/v0.0.30). The [upstream notices](https://github.com/anomalyco/blood/blob/v0.0.30/THIRD-PARTY-NOTICES.md) describe the components of that distribution.
 
 ```text
 MIT License

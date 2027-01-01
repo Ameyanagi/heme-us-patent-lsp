@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Blood 0.0.26 creates a local receipt before frozen mode can be used.
+# Blood 0.0.30 creates a local receipt before frozen mode can be used.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 saved=$(mktemp)

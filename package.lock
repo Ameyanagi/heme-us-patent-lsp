@@ -4,8 +4,8 @@ Lock {
       name: "heme"
       url: "https://github.com/Ameyanagi/heme-lsp.git"
       version: "0.1.0"
-      commit: "0e3e014772ca130b6f9fc0da5f8096873f69154b"
-      hash: "blake3:5dfec7774c842c8f76930972b8388b26b80358df62fa598cd7a1598c2edd1efb"
+      commit: "70396398deb96905ba6fb223763d5fe6eb5f3915"
+      hash: "blake3:3fd0ac6f20cc9b096eba27c2c092a969eea806b904ed537e2a18aed6b9966afb"
       path: "heme"
       deps: ["jsonrpc"]
       caps: [.Stdio]
@@ -14,7 +14,7 @@ Lock {
       name: "heme_verify"
       url: "https://github.com/Ameyanagi/heme-lsp.git"
       version: "0.1.0"
-      commit: "0e3e014772ca130b6f9fc0da5f8096873f69154b"
+      commit: "70396398deb96905ba6fb223763d5fe6eb5f3915"
       hash: "blake3:3b986dc934acac51121eb654805532e3dff7acf8cd3d848477ded399342afc0b"
       path: "heme_verify"
       deps: ["verify"]
@@ -24,18 +24,18 @@ Lock {
       name: "jsonrpc"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.26"
-      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
-      hash: "blake3:8a1f379c2dc5c104a848d3054e63718cef44a8c8c8ce68e5d31af107378d34e9"
+      ref: "refs/tags/v0.0.30"
+      commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
+      hash: "blake3:245700435de6d6a1007a35778e382963ac56afad661491534338b2658ca22230"
       path: "pkg/jsonrpc"
     }
     LockedDep {
       name: "verify"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.26"
-      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
-      hash: "blake3:d25cf4bb535f147a3b9029e4cf117ea87a2aa94edfaf9d0b1d82c877823243f1"
+      ref: "refs/tags/v0.0.30"
+      commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
+      hash: "blake3:1d51e4a7b07146efa5da59b147a654fb5365c3b8f05d533f193259522ed531b1"
       path: "pkg/verify"
       test_only: true
     }

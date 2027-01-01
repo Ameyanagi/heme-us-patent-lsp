@@ -16,7 +16,7 @@ priv fn findings(mut draft: Draft, doc: heme.Document) -> Vec<heme.Diagnostic> f
 }
 
 // Reuse the stored draft after a small edit, or report that it needs a full parse.
-// Kept apart because Blood 0.0.26 refuses reads of ctx after this closure.
+// Kept apart because Blood 0.0.30 refuses reads of ctx after this closure.
 priv fn update_draft(mut session: Session, index: u64, previous: heme.Document, doc: heme.Document,
     mut client: heme.Client) -> bool {
     let reused = false

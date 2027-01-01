@@ -1,16 +1,16 @@
 Package {
     name: "uspatentls"
-    toolchain: "0.0.26"
+    toolchain: "0.0.30"
     entry: "uspatentls.main"
     caps: [.Stdio]
     deps: [Dep {
         name: "heme"
-        source: .Git { url: "https://github.com/Ameyanagi/heme-lsp.git", rev: "0e3e014772ca130b6f9fc0da5f8096873f69154b", path: "heme" }
+        source: .Git { url: "https://github.com/Ameyanagi/heme-lsp.git", rev: "70396398deb96905ba6fb223763d5fe6eb5f3915", path: "heme" }
         caps: [.Stdio]
     }]
     test_deps: [Dep {
         name: "heme_verify"
-        source: .Git { url: "https://github.com/Ameyanagi/heme-lsp.git", rev: "0e3e014772ca130b6f9fc0da5f8096873f69154b", path: "heme_verify" }
+        source: .Git { url: "https://github.com/Ameyanagi/heme-lsp.git", rev: "70396398deb96905ba6fb223763d5fe6eb5f3915", path: "heme_verify" }
         caps: []
     }]
 }

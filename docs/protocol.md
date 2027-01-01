@@ -4,7 +4,7 @@ Heme US Patent is a language server that speaks LSP over standard I/O. The VS Co
 
 ## Run the server
 
-Build it from a clean checkout with Blood 0.0.26 and Clang 16 or later.
+Build it from a clean checkout with Blood 0.0.30 and Clang 16 or later.
 
 ```sh
 scripts/fetch.sh
@@ -13,7 +13,7 @@ blood build --frozen --release -o heme-us-patent-lsp
 
 Start `heme-us-patent-lsp` as a child process and exchange LSP messages over stdin and stdout. It takes no arguments. Payloads can be up to 16 MiB.
 
-The server uses [Heme](https://ameyanagi.github.io/heme-lsp/), an experimental LSP framework for Blood. The [manifest](../package.blood) and [lock file](../package.lock) pin one public revision, [0e3e0147](https://github.com/Ameyanagi/heme-lsp/tree/0e3e014772ca130b6f9fc0da5f8096873f69154b). Handlers are registered with `Server.checked`, which [validates them](https://ameyanagi.github.io/heme-lsp/registration/) before the first message. A registration mistake stops startup with an error that names the field, so a feature cannot silently disappear.
+The server uses [Heme](https://ameyanagi.github.io/heme-lsp/), an experimental LSP framework for Blood. The [manifest](../package.blood) and [lock file](../package.lock) pin one public revision, [70396398](https://github.com/Ameyanagi/heme-lsp/tree/70396398deb96905ba6fb223763d5fe6eb5f3915). Handlers are registered with `Server.checked`, which [validates them](https://ameyanagi.github.io/heme-lsp/registration/) before the first message. A registration mistake stops startup with an error that names the field, so a feature cannot silently disappear.
 
 ## Language ID
 

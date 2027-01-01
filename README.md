@@ -24,7 +24,7 @@ This is an experimental editing aid. It does not give legal advice, assess paten
 
 If you used the combined **Heme Patent Claims** extension, uninstall or disable `heme-local.heme-patent` first. Both extensions register the same US language ID, so running both can duplicate results.
 
-Use Linux x64, Blood 0.0.26, Clang 16+, Git, Node.js 22+ with npm, Bash, unzip and desktop VS Code. CI pins Node 24.13.1 and VS Code 1.151.1. The first build fetches the locked dependencies. Run the following from the repository root.
+Use Linux x64, Blood 0.0.30, Clang 16+, Git, Node.js 22+ with npm, Bash, unzip and desktop VS Code. CI pins Node 24.13.1 and VS Code 1.151.1. The first build fetches the locked dependencies. Run the following from the repository root.
 
 ```sh
 scripts/package.sh
@@ -155,7 +155,7 @@ scripts/fetch.sh
 blood build --frozen --release -o heme-us-patent-lsp
 ```
 
-Quick Fixes require [Heme's versioned edit support](https://github.com/Ameyanagi/heme-lsp/blob/0e3e014772ca130b6f9fc0da5f8096873f69154b/docs/actions.md). The client must advertise `textDocument.codeAction.codeActionLiteralSupport` and `workspace.workspaceEdit.documentChanges`. A client with `changeAnnotationSupport` also receives a description of each fix for its edit preview. It never asks for confirmation. The server publishes warnings itself and does not offer pull diagnostics, because VS Code would list each warning twice. The VS Code client discards a pending response if the document closes, its language or version changes, or the request is canceled.
+Quick Fixes require [Heme's versioned edit support](https://github.com/Ameyanagi/heme-lsp/blob/70396398deb96905ba6fb223763d5fe6eb5f3915/docs/actions.md). The client must advertise `textDocument.codeAction.codeActionLiteralSupport` and `workspace.workspaceEdit.documentChanges`. A client with `changeAnnotationSupport` also receives a description of each fix for its edit preview. It never asks for confirmation. The server publishes warnings itself and does not offer pull diagnostics, because VS Code would list each warning twice. The VS Code client discards a pending response if the document closes, its language or version changes, or the request is canceled.
 
 ## Verify a clean checkout
 

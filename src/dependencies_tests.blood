@@ -136,10 +136,11 @@ test "edited, moved, renumbered and altered items return nothing instead of anot
     assert c.incoming_calls(altered)?.is_none() && c.outgoing_calls(altered)?.is_none()
     let bare = c.workspace().documents.get(uri).get()?.hierarchy_item("Claim 2", .Module, item.range, item.selection_range)
     assert c.incoming_calls(bare)?.is_none()
-    // Heme rejects coordinates that no longer exist before the lookup.
+    // Even after the document shrinks past the saved coordinates, Heme passes
+    // the well-formed item through and the provider returns nothing.
     for shorter in ["1. A", "1. A lamp.\n\n2. A lamp of claim 1."] {
         c.replace(uri, shorter)?
-        assert (try c.incoming_calls(item)).is_err() && (try c.outgoing_calls(item)).is_err()
+        assert c.incoming_calls(item)?.is_none() && c.outgoing_calls(item)?.is_none()
     }
     c.shutdown()?
 }
